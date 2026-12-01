@@ -89,10 +89,17 @@ apt_try() {
 }
 
 ### ---------- Parse args ----------
+# An option that takes a value must have one: without it, `shift 2` fails and the loop never ends
+need_value() {
+  if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+    echo "Option $1 needs a value (see --help)" >&2
+    exit 1
+  fi
+}
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -d|--distro)     DISTRO="${2:-}"; shift 2 ;;
-    -p|--package)    PACKAGE="${2:-}"; shift 2 ;;
+    -d|--distro)     need_value "$@"; DISTRO="$2"; shift 2 ;;
+    -p|--package)    need_value "$@"; PACKAGE="$2"; shift 2 ;;
     -y|--yes)        export DEBIAN_FRONTEND=noninteractive; shift ;;
     -f|--force)      FORCE=true; shift ;;
     --upgrade)       DO_UPGRADE=true; shift ;;
@@ -153,6 +160,8 @@ msg "Proceeding with: ROS 2 '$DISTRO' ($INSTALL_PACKAGE) on Ubuntu '$UBUNTU_CODE
 
 ### ---------- Pre-reqs ----------
 sudo apt-get update
+# apt-utils first, so debconf configures the packages below right away (no "delaying package configuration")
+sudo apt-get install -y apt-utils
 sudo apt-get install -y curl gnupg2 lsb-release software-properties-common build-essential locales
 sudo add-apt-repository -y universe
 

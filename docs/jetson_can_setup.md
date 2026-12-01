@@ -42,7 +42,7 @@ You need:
 - The VESC already wired to the USB-CAN adapter (CAN-H to CAN-H, CAN-L to CAN-L,
   with proper 120-ohm termination on the bus).
 - The `rover_install_scripts_ros2` repository cloned into your home directory, i.e.
-  `/home/rover/rover_install_scripts_ros2/` exists. It contains some files this guide
+  `~/rover_install_scripts_ros2/` exists. It contains some files this guide
   copy into system locations.
 
 ---
@@ -286,7 +286,7 @@ The rule file already exists in your scripts repo at
 location:
 
 ```bash
-sudo cp /home/rover/rover_install_scripts_ros2/udev/99-can-usb.rules /etc/udev/rules.d/99-can-usb.rules
+sudo cp ~/rover_install_scripts_ros2/udev/99-can-usb.rules /etc/udev/rules.d/99-can-usb.rules
 sudo udevadm control --reload-rules
 ```
 
@@ -462,13 +462,13 @@ device_port: "rovercan"
 Save (`Ctrl + O`, `Enter`) and exit (`Ctrl + X`).
 
 If you run a different robot model, edit its config file instead:
-`max_100_config.yaml`, `max_130_config.yaml`, etc.
+`max_130_config.yaml`, `max_150_config.yaml`, `mega_config.yaml`, etc.
 
 Rebuild the ROS workspace so the change takes effect:
 
 ```bash
 cd ~/rover_workspace
-colcon build --symlink-install
+colcon build      # same build mode as setup_rover.sh; mixing in --symlink-install fails on an existing install/
 ```
 
 ---

@@ -127,8 +127,8 @@ CONFIG_INPUT_UINPUT=m
 
 > **`CONFIG_CAN_GS_USB=y` is written as built-in but the driver is a `tristate`, and a
 > build of this defconfig produces `gs_usb` as a module.** That is why the
-> `modules-load.d` step further down is needed at all - a genuinely built-in driver would
-> not need it.
+> `/etc/modules-load.d/gs_usb.conf` that `setup_rover.sh` writes is needed at all - a
+> genuinely built-in driver would not need it.
 
 > **The PS4 driver is different on this kernel.** On 5.15 the DualShock 4 binds to
 > `hid-sony`; `hid-playstation` exists but covers the DualSense only. From 6.8 onwards
@@ -252,8 +252,9 @@ usually leaves out the udev rule.
 
 `setup_rover.sh` configures CAN but does not build the driver, so it checks for it first.
 On an image produced by this document the driver is already in the kernel and it will
-report `gs_usb kernel module available`. On a stock L4T kernel it stops and tells you to
-run `./setup_jetson_can.sh` first, which builds `gs_usb` as a module.
+report `gs_usb kernel module available`. On a stock L4T kernel it warns that `gs_usb` is
+missing and carries on without CAN: run `./setup_jetson_can.sh` (which builds `gs_usb` as a
+module) and then `setup_rover.sh` again.
 
 The controller works the same way: `setup_rover.sh` sets the pad map and udev rules but
 does not build the pad driver. If you added the gamepad options above you need nothing
@@ -279,7 +280,7 @@ With no WiFi driver, connect over ethernet. On the host, set the wired connectio
 and IPv6 to "shared to other computers".
 
 ```bash
-sudo apt install snap
+sudo apt install snapd
 sudo snap install firefox
 sudo apt install backport-iwlwifi-dkms
 ```

@@ -88,6 +88,7 @@ run_with_progress() {
     fi
     local mark; mark=$(wc -l < "$INSTALL_LOG")
     "$@" >> "$INSTALL_LOG" 2>&1 &
+    # shellcheck disable=SC1003  # the spinner's last character is a literal backslash
     local pid=$! start=$SECONDS spin='|/-\' i=0 c el pct fill bar left line cols w=20
     trap 'kill $pid 2>/dev/null; printf "\n"; exit 130' INT
     while kill -0 "$pid" 2>/dev/null; do
@@ -191,7 +192,7 @@ Options:
                        keeps working when it loses the network: traffic on the robot
                        goes over loopback, WiFi/Ethernet are optional
       --with-cyclone   Same as --rmw cyclone
-      --no-cyclone     Same as --rmw fastdds
+      --no-cyclone     Same as --rmw fastdds (also --with-fastdds)
       --with-zenoh     Same as --rmw zenoh. EXPERIMENTAL and Jazzy only: it adds a
                        rover-zenohd.service that every ROS node needs for discovery,
                        and a Humble computer cannot exchange messages with it
@@ -238,6 +239,7 @@ ARG_JETPACK=""
 ARG_GPS=""
 ARG_DOMAIN=""
 ASSUME_YES=false
+INSTALL_ERRORS=""
 
 # One middleware per run. Two different middleware flags in one command line is a
 # mistake, not a preference, and last-flag-wins would hide it.
@@ -253,12 +255,20 @@ set_rmw_arg() {
     ARG_RMW="$1"
 }
 
+# An option that takes a value must have one: without it, `shift 2` fails and the loop never ends
+need_value() {
+    if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#-}" != "$2" ]; then
+        print_red "Option $1 needs a value (see --help)"
+        exit 1
+    fi
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
-        -r|--robot)    ARG_ROBOT="${2:-}"; shift 2 ;;
-        -w|--max-wheel) ARG_MAXWHEEL="${2:-}"; shift 2 ;;
-        -g|--gamepad)  ARG_GAMEPAD="${2:-}"; shift 2 ;;
-        -d|--distro)   ARG_DISTRO="${2:-}"; shift 2 ;;
+        -r|--robot)    need_value "$@"; ARG_ROBOT="$2"; shift 2 ;;
+        -w|--max-wheel) need_value "$@"; ARG_MAXWHEEL="$2"; shift 2 ;;
+        -g|--gamepad)  need_value "$@"; ARG_GAMEPAD="$2"; shift 2 ;;
+        -d|--distro)   need_value "$@"; ARG_DISTRO="$2"; shift 2 ;;
         --with-imu)    ARG_IMU=true; shift ;;
         --with-lidar)  ARG_LIDAR=true; shift ;;
         --with-realsense) ARG_REALSENSE=true; shift ;;
@@ -274,9 +284,9 @@ while [ $# -gt 0 ]; do
         --no-cyclone)  set_rmw_arg fastdds; shift ;;
         --with-fastdds) set_rmw_arg fastdds; shift ;;
         --with-zenoh)  set_rmw_arg zenoh; shift ;;
-        --rmw)         set_rmw_arg "${2:-}"; shift 2 ;;
+        --rmw)         need_value "$@"; set_rmw_arg "$2"; shift 2 ;;
         --with-gps)    ARG_GPS=true; shift ;;
-        --domain-id)   ARG_DOMAIN="${2:-}"; shift 2 ;;
+        --domain-id)   need_value "$@"; ARG_DOMAIN="$2"; shift 2 ;;
         --no-udev)     ARG_UDEV=false; shift ;;
         --jp6)         ARG_JP6=true; shift ;;
         --no-jp6)      ARG_JP6=false; shift ;;
@@ -296,6 +306,7 @@ fi
 #                    DETECT UBUNTU & SUGGEST ROS2 DISTRO                #
 #########################################################################
 if [ -f /etc/os-release ]; then
+    # shellcheck source=/dev/null
     . /etc/os-release
     UBUNTU_VERSION="$VERSION_ID"
 else
@@ -309,7 +320,10 @@ case "$UBUNTU_VERSION" in
     *)     SUGGESTED_ROS_DISTRO="" ;;
 esac
 
-INSTALLED_DISTROS=$(ls /opt/ros 2>/dev/null | grep -xE 'humble|jazzy' | tr '\n' ' ' | sed 's/ $//')
+INSTALLED_DISTROS=""
+for d in humble jazzy; do
+    [ -d "/opt/ros/$d" ] && INSTALLED_DISTROS="${INSTALLED_DISTROS:+$INSTALLED_DISTROS }$d"
+done
 echo "Detected Ubuntu ${UBUNTU_VERSION:-unknown}; ROS 2 installed: ${INSTALLED_DISTROS:-none}"
 
 if command -v whiptail >/dev/null 2>&1 && [ "$ASSUME_YES" != true ]; then
@@ -327,7 +341,7 @@ early_yesno() {
         return
     fi
     local yn hint="Y/n"; [ "$2" = no ] && hint="y/N"
-    read -p "$(echo -e "$1") [$hint]: " yn
+    read -r -p "$(echo -e "$1") [$hint]: " yn
     case "${yn:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 
@@ -387,7 +401,7 @@ elif [ "$EARLY_WT" = true ]; then
         humble "ROS 2 Humble (Ubuntu 22.04)" jazzy "ROS 2 Jazzy (Ubuntu 24.04)" \
         3>&1 1>&2 2>&3) || { echo "Cancelled. Nothing was changed."; exit 0; }
 else
-    read -p "More than one ROS 2 is installed ($INSTALLED_DISTROS). Which should the rover use? " ROS_DISTRO
+    read -r -p "More than one ROS 2 is installed ($INSTALLED_DISTROS). Which should the rover use? " ROS_DISTRO
     case "$ROS_DISTRO" in humble|jazzy) ;; *) print_red "Unknown distro '$ROS_DISTRO'"; exit 1 ;; esac
 fi
 
@@ -426,6 +440,7 @@ echo "Detected platform: $PLATFORM_DESC"
 
 # Packages that the script will check/install
 packages=(
+    "apt-utils"    # first: without it apt prints "debconf: delaying package configuration" for every package
     "ros-$ROS_DISTRO-slam-toolbox"
     "ros-$ROS_DISTRO-navigation2"
     "ros-$ROS_DISTRO-nav2-bringup"
@@ -434,6 +449,7 @@ packages=(
     "ros-$ROS_DISTRO-joint-state-publisher"
     "ros-$ROS_DISTRO-xacro"
     "ros-$ROS_DISTRO-joy-linux"
+    "python3-rosdep"   # installs whatever the workspace packages declare (run_rosdep)
     "python3-serial"
     "python3-smbus"
     "git"
@@ -457,6 +473,7 @@ install_summary() {
     echo "Controller:        $pad"
     echo "ROS 2:             $ROS_DISTRO, $dds${ros_domain_id:+, ROS_DOMAIN_ID $ros_domain_id}"
     echo "Workspace:         $WORKSPACE_DIR"
+    # shellcheck disable=SC2154  # install_repo is set by ask_yes_no before confirm_install runs
     echo "Driver repository: $(yes_no "$install_repo")"
     echo "Driver at boot:    $(yes_no "$install_service")"
     [ "$is_can_robot" = true ] && \
@@ -486,7 +503,7 @@ confirm_install() {
             --yesno "$(install_summary)\n\nNothing has been changed yet." 22 74 || { echo "Cancelled. Nothing was changed."; exit 0; }
     else
         print_install_settings
-        read -p "Install with these settings? [Y/n]: " yn
+        read -r -p "Install with these settings? [Y/n]: " yn
         case "${yn:-y}" in [Yy]*) ;; *) echo "Cancelled. Nothing was changed."; exit 0 ;; esac
     fi
 }
@@ -527,10 +544,10 @@ ask_yes_no() {
         # Fallback to CLI
         while true; do
             if [ "$default" = "no" ]; then
-                read -p "$question [y/N]: " yn
+                read -r -p "$question [y/N]: " yn
                 yn=${yn:-n}
             else
-                read -p "$question [Y/n]: " yn
+                read -r -p "$question [Y/n]: " yn
                 yn=${yn:-y}
             fi
             case "$yn" in
@@ -541,10 +558,11 @@ ask_yes_no() {
         done
     fi
 
+    # sets the caller's variable (named in $3) without eval
     if [ "$answer" = "yes" ]; then
-        eval "$__resultvar=true"
+        printf -v "$__resultvar" '%s' true
     else
-        eval "$__resultvar=false"
+        printf -v "$__resultvar" '%s' false
     fi
 }
 
@@ -600,7 +618,7 @@ select_robot_type() {
             echo "6) Pro"
             echo "7) Max"
             echo "8) Mega"
-            read -p "Enter choice: " choice
+            read -r -p "Enter choice: " choice
 
             case "$choice" in
                 1) device_type="mini_2wd"; break ;;
@@ -619,8 +637,7 @@ select_robot_type() {
 
 # MAX wheel size -> config + URDF. Wrong radius silently scales odometry.
 #   13in max_130 (r 0.1651) | 15in max_150 (r 0.1905, upstream default)
-# max_65 / max_100 are being phased out and are not offered here; their
-# configs still ship in the repo if you need them.
+# max_65 / max_100 are no longer supported; their configs are gone from the repo.
 select_max_variant() {
     max_variant=""
 
@@ -655,7 +672,7 @@ select_max_variant() {
             echo "Which wheels are fitted to this MAX?"
             echo "1) 13 inch   (max_130)"
             echo "2) 15 inch   (max_150)"
-            read -p "Enter choice: " choice
+            read -r -p "Enter choice: " choice
             case "$choice" in
                 1) max_variant="max_130"; break ;;
                 2) max_variant="max_150"; break ;;
@@ -665,7 +682,8 @@ select_max_variant() {
     fi
 }
 
-# Upstream hardcodes ps4_controller.launch.py in every *_teleop.launch.py
+# Upstream's *_teleop.launch.py files include ps5_controller.launch.py (humble and jazzy); patch_teleop_gamepad
+# switches them when the robot uses a PS4 pad
 select_gamepad() {
     if [ -n "$ARG_GAMEPAD" ]; then
         case "${ARG_GAMEPAD,,}" in
@@ -676,7 +694,7 @@ select_gamepad() {
     fi
 
     if [ "$ASSUME_YES" = true ]; then
-        gamepad="ps4"
+        gamepad="ps5"     # same as upstream, so -y without -g changes nothing
         return
     fi
 
@@ -697,7 +715,7 @@ select_gamepad() {
             echo "Which controller will you drive this rover with?"
             echo "1) PS4 / DualShock 4"
             echo "2) PS5 / DualSense"
-            read -p "Enter choice: " choice
+            read -r -p "Enter choice: " choice
             case "$choice" in
                 1) gamepad="ps4"; break ;;
                 2) gamepad="ps5"; break ;;
@@ -854,9 +872,11 @@ install_jetpack_cuda() {
         print_green "  nvidia-jetpack already installed"
     elif apt-cache show nvidia-jetpack >/dev/null 2>&1; then
         print_italic "  installing nvidia-jetpack (large download)..."
-        run_with_progress "Installing nvidia-jetpack" 1200 sudo apt-get install -y nvidia-jetpack \
-            && print_green "  nvidia-jetpack installed" \
-            || print_yellow "  nvidia-jetpack did not install; trying CUDA on its own"
+        if run_with_progress "Installing nvidia-jetpack" 1200 sudo apt-get install -y nvidia-jetpack; then
+            print_green "  nvidia-jetpack installed"
+        else
+            print_yellow "  nvidia-jetpack did not install; trying CUDA on its own"
+        fi
     else
         print_yellow "  nvidia-jetpack is not in apt (L4T apt source missing?); trying CUDA on its own"
     fi
@@ -866,7 +886,10 @@ install_jetpack_cuda() {
     fi
     if [ -d /usr/local/cuda/bin ]; then
         if ! grep -q "/usr/local/cuda/bin" ~/.bashrc 2>/dev/null; then
+            # single quotes on purpose: .bashrc expands $PATH when it runs
+            # shellcheck disable=SC2016
             echo 'export PATH=/usr/local/cuda/bin:$PATH' >> ~/.bashrc
+            # shellcheck disable=SC2016
             echo 'export LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH' >> ~/.bashrc
         fi
         export PATH=/usr/local/cuda/bin:$PATH
@@ -892,6 +915,7 @@ install_librealsense() {
 
         if command -v realsense-viewer >/dev/null 2>&1; then
             ask_yes_no "librealsense already appears installed.\nRebuild it (the longest step)?" no rs_rebuild
+            # shellcheck disable=SC2154  # rs_rebuild is set by ask_yes_no
             if [ "$rs_rebuild" != true ]; then
                 print_green "  keeping the existing librealsense install"
                 return 0
@@ -901,6 +925,7 @@ install_librealsense() {
         print_yellow "  Unplug the RealSense camera before the SDK build."
         if [ "$ASSUME_YES" != true ]; then
             ask_yes_no "Camera unplugged, continue?" yes rs_go
+            # shellcheck disable=SC2154  # rs_go is set by ask_yes_no
             [ "$rs_go" != true ] && { print_yellow "  RealSense SDK build skipped"; return 1; }
         fi
 
@@ -968,6 +993,7 @@ install_librealsense() {
         print_yellow "  Not in the ROS repo for $ROS_DISTRO; trying Intel's apt repo"
 
         local codename
+        # shellcheck source=/dev/null
         codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
         sudo mkdir -p /etc/apt/keyrings
         if [ ! -f /etc/apt/keyrings/librealsense.pgp ]; then
@@ -1471,7 +1497,7 @@ same network. Use a different number (0-101) for each robot.
 Leave empty for the ROS default (0)." 13 72 "$existing" 3>&1 1>&2 2>&3) \
                 || { echo "Cancelled. Nothing was changed."; exit 0; }
         else
-            read -p "ROS_DOMAIN_ID for this robot, 0-101 (empty = ROS default)${existing:+ [$existing]}: " answer
+            read -r -p "ROS_DOMAIN_ID for this robot, 0-101 (empty = ROS default)${existing:+ [$existing]}: " answer
             answer=${answer:-$existing}
         fi
         if [ -z "$answer" ] || valid_domain_id "$answer"; then
@@ -1770,6 +1796,38 @@ WantedBy=multi-user.target
 EOF_LOMC
     sudo systemctl daemon-reload
     sudo systemctl enable --now lo-multicast.service >/dev/null 2>&1
+}
+
+# Services that run ROS nodes and get their middleware and domain from add_ros_env. The
+# watchdogs copy theirs from these units, so they follow automatically.
+ROS_ENV_UNITS=(roverrobotics.service rover-bno055.service rover-realsense.service rover-ublox.service)
+
+# A re-run that changes the middleware or the domain must reach the services that are
+# already installed, not only ~/.bashrc: units are only rewritten when their option is
+# chosen again, so without this a robot keeps the old middleware in its services and
+# stops seeing the terminals.
+refresh_unit_ros_env() {
+    local name unit refreshed=()
+    for name in "${ROS_ENV_UNITS[@]}"; do
+        unit="/etc/systemd/system/$name"
+        [ -f "$unit" ] || continue
+        sudo sed -i -e '/^Environment=RMW_IMPLEMENTATION=/d' -e '/^Environment=CYCLONEDDS_URI=/d' \
+                    -e '/^Environment=ZENOH_SESSION_CONFIG_URI=/d' -e '/^Environment=ZENOH_ROUTER_CHECK_ATTEMPTS=/d' \
+                    -e '/^Environment=ROS_DOMAIN_ID=/d' \
+                    -e '/^After=rover-zenohd.service$/d' -e '/^Wants=rover-zenohd.service$/d' "$unit"
+        add_ros_env "$unit"
+        refreshed+=("$name")
+    done
+    # the router only matters while the services use Zenoh
+    if [ "$rmw_choice" != zenoh ] && systemctl is-enabled --quiet rover-zenohd.service 2>/dev/null; then
+        sudo systemctl disable --now rover-zenohd.service >/dev/null 2>&1
+        print_italic "  rover-zenohd.service stopped and disabled (not using Zenoh)"
+    fi
+    if [ ${#refreshed[@]} -gt 0 ]; then
+        sudo systemctl daemon-reload
+        print_green "  Middleware and ROS_DOMAIN_ID updated in: ${refreshed[*]}"
+    fi
+    return 0
 }
 
 # One middleware's variables in ~/.bashrc and /etc/environment, and never two.
@@ -2461,15 +2519,16 @@ dump_context() {
   done
   echo
   echo "##### link, sample 1"
-  ip -details -statistics link show "\$IFACE" 2>&1 | tee /tmp/.cs1
+  CS1=\$(mktemp); CS2=\$(mktemp)
+  ip -details -statistics link show "\$IFACE" 2>&1 | tee "\$CS1"
   echo
   echo "##### link, sample 2 (6 s later) - only a CHANGE here is a live fault"
   sleep 6
-  ip -details -statistics link show "\$IFACE" 2>&1 | tee /tmp/.cs2
+  ip -details -statistics link show "\$IFACE" 2>&1 | tee "\$CS2"
   echo
   echo "##### what moved between the two samples"
-  diff /tmp/.cs1 /tmp/.cs2 || true
-  rm -f /tmp/.cs1 /tmp/.cs2
+  diff "\$CS1" "\$CS2" || true
+  rm -f "\$CS1" "\$CS2"
   echo
   echo "##### 3 s of bus traffic, driver still running"
   TALLY=\$(timeout 3 candump "\$IFACE" 2>/dev/null | awk '{print \$2}' | sort | uniq -c | sort -rn)
@@ -2663,6 +2722,37 @@ EOF9
     sudo systemctl restart can.service
 }
 
+# Install the dependencies the workspace packages declare, instead of relying on the
+# fixed apt list above. Left out on purpose: roverrobotics_gazebo (humble only; it would
+# pull Gazebo onto the robot), realsense-ros (built against the source librealsense on a
+# Jetson; rosdep would add a second, apt librealsense) and test-only dependencies.
+run_rosdep() {
+    local paths=() pkg_xml dir
+    while IFS= read -r pkg_xml; do
+        dir=$(dirname "$pkg_xml")
+        case "$dir" in
+            */roverrobotics_gazebo|*/realsense-ros|*/realsense-ros/*) continue ;;
+        esac
+        paths+=("$dir")
+    done < <(find "$WORKSPACE_DIR/src" -name package.xml -not -path '*/.git/*' 2>/dev/null)
+    [ ${#paths[@]} -gt 0 ] || return 0
+
+    if [ ! -e /etc/ros/rosdep/sources.list.d/20-default.list ]; then
+        sudo rosdep init >/dev/null 2>&1 || true
+    fi
+    if ! run_with_progress "Updating the rosdep database" 60 rosdep update --rosdistro "$ROS_DISTRO"; then
+        print_yellow "  rosdep update failed (no internet?); building with the packages installed above"
+        return 0
+    fi
+    if run_with_progress "Installing the workspace's declared dependencies (rosdep)" 120 \
+        rosdep install -y -r --rosdistro "$ROS_DISTRO" --ignore-src --from-paths "${paths[@]}" \
+            -t build -t buildtool -t build_export -t buildtool_export -t exec; then
+        print_green "  Workspace dependencies installed (rosdep)"
+    else
+        print_yellow "  rosdep could not install every dependency; the build below shows what is missing"
+    fi
+}
+
 try_install_package() {
     local package=$1
     if run_with_progress "Installing $package" 45 sudo apt-get install -y "$package"; then
@@ -2752,6 +2842,7 @@ if [ -d "$WORKSPACE_DIR" ]; then
 
     # Ask if they even want to continue when workspace exists
     ask_yes_no "You already have '$WORKSPACE_NAME' created.\nDo you still want to proceed with this installer?" yes continue_install
+    # shellcheck disable=SC2154  # continue_install is set by ask_yes_no
     if [ "$continue_install" != true ]; then
         echo "Exiting without changes."
         exit 0
@@ -2815,7 +2906,7 @@ echo ""
 
 # ROS Packages
 print_next_install "Checking/Installing dependent packages"
-install_ros_packages
+install_ros_packages || INSTALL_ERRORS="${INSTALL_ERRORS}  - some apt packages did not install (details in $INSTALL_LOG)\n"
 echo ""
 
 if [ "$rmw_choice" = cyclone ]; then
@@ -2862,7 +2953,17 @@ if [ -n "$ros_domain_id" ]; then
     setup_domain_id
     print_green "ROS_DOMAIN_ID=$ros_domain_id set in ~/.bashrc, /etc/environment and the services"
     echo ""
+elif grep -q '^export ROS_DOMAIN_ID=' ~/.bashrc 2>/dev/null; then
+    # an empty answer means the ROS default, so a value left by an earlier run goes
+    sed -i '/^export ROS_DOMAIN_ID=/d' ~/.bashrc
+    sudo sed -i '/^ROS_DOMAIN_ID=/d' /etc/environment
+    ros2 daemon stop >/dev/null 2>&1
+    print_green "ROS_DOMAIN_ID removed: this computer uses the ROS default (0)"
+    echo ""
 fi
+
+# services that already exist get the same middleware and domain as the shells
+refresh_unit_ros_env
 
 if [ "$install_gps" = true ]; then
     print_next_install "Installing the u-blox GPS driver"
@@ -2890,7 +2991,13 @@ fi
 
 # Must run before colcon build: launch files and configs are copied into
 # install/ at build time. Runs even when the repo was not re-cloned.
+driver_tree_sum() {
+    find "$ROVER_ROS2_DIR/roverrobotics_driver/launch" "$ROVER_ROS2_DIR/roverrobotics_driver/config" \
+         "$ROVER_ROS2_DIR/roverrobotics_description" -type f -print0 2>/dev/null | sort -z | xargs -0 md5sum 2>/dev/null | md5sum
+}
+driver_rebuild=false
 if [ -d "$ROVER_ROS2_DIR" ]; then
+    tree_before=$(driver_tree_sum)
     print_italic "Configuring the driver for this rover"
 
     if [ "$install_can" = true ]; then
@@ -2907,6 +3014,10 @@ if [ -d "$ROVER_ROS2_DIR" ]; then
         apply_jp6_configs
     else
         restore_stock_configs
+    fi
+    # launch files and configs are copied into install/ by colcon: a changed file needs a build to take effect
+    if [ "$(driver_tree_sum)" != "$tree_before" ] || [ ! -d "$WORKSPACE_DIR/install/roverrobotics_driver" ]; then
+        driver_rebuild=true
     fi
     echo ""
 fi
@@ -2951,21 +3062,25 @@ if [ "$install_realsense_opt" = true ]; then
 fi
 
 if [ "$install_repo" = true ] || [ "$install_imu" = true ] || [ "$install_s2" = true ] \
-   || [ "$install_realsense_opt" = true ]; then
+   || [ "$install_realsense_opt" = true ] || [ "$driver_rebuild" = true ]; then
     echo ""
     print_italic "Building Rover workspace packages"
     cd "$WORKSPACE_DIR" || exit 1
+    # shellcheck source=/dev/null
     source "/opt/ros/$ROS_DISTRO/setup.bash" > /dev/null
     build_est=300
     [ -d "$WORKSPACE_DIR/src/realsense-ros" ] && build_est=1200
+    run_rosdep
     run_with_progress "Building the workspace with colcon" "$build_est" colcon build
     if [ $? -ne 0 ]; then
+        INSTALL_ERRORS="${INSTALL_ERRORS}  - the workspace did not build (colcon build; details in $INSTALL_LOG)\n"
         print_red "Failed to build workspace packages"
     else
         print_green "Successfully built packages."
         grep -qF "source $WORKSPACE_DIR/install/setup.bash" ~/.bashrc ||
         echo "source $WORKSPACE_DIR/install/setup.bash" >> ~/.bashrc
 
+        # shellcheck source=/dev/null
         source "$WORKSPACE_DIR/install/setup.bash" > /dev/null
     fi
     echo ""
@@ -3119,6 +3234,18 @@ if [ "$install_udev" = true ]; then
         print_red "Could not add $USER to plugdev: the controller light bar and rumble will not work"
     fi
 
+    # 55-roverrobotics.rules gives the robot's serial ports (motor controller, IMU, lidar,
+    # GPS) to dialout only, so the driver and its services need the membership
+    if id -nG "$USER" | grep -qw dialout; then
+        print_italic "$USER is already in dialout"
+    elif sudo usermod -aG dialout "$USER"; then
+        print_green "Added $USER to dialout, for the robot's serial ports"
+        print_italic "  Takes effect when the services restart, or at your next login"
+    else
+        print_red "Could not add $USER to dialout: the driver cannot open the robot's serial ports"
+        INSTALL_ERRORS="${INSTALL_ERRORS}  - $USER is not in dialout (sudo usermod -aG dialout $USER)\n"
+    fi
+
     print_italic "Copying Udev rules into /etc/udev/rules.d/"
     udev_copy_ok=true
     # two files: the joystick rule needs ID_INPUT_JOYSTICK, which udev only sets
@@ -3156,7 +3283,8 @@ fi
 
 # Restarts the services if they exist
 if [ -f /etc/systemd/system/roverrobotics.service ] || [ -f /etc/systemd/system/can.service ] \
-   || [ -f /etc/systemd/system/rover-realsense.service ] || [ -f /etc/systemd/system/rover-ublox.service ]; then
+   || [ -f /etc/systemd/system/rover-realsense.service ] || [ -f /etc/systemd/system/rover-ublox.service ] \
+   || [ -f /etc/systemd/system/rover-bno055.service ]; then
     print_next_install "Restarting services for convenience"
     echo ""
     if [ -f /etc/systemd/system/can.service ]; then
@@ -3175,6 +3303,14 @@ if [ -f /etc/systemd/system/roverrobotics.service ] || [ -f /etc/systemd/system/
             print_green "Restarted roverrobotics.service"
         fi
     fi
+    # the IMU runs in its own service; restart it too so it picks up a new middleware or domain
+    if [ -f /etc/systemd/system/rover-bno055.service ]; then
+        if sudo systemctl restart rover-bno055.service; then
+            print_green "Restarted rover-bno055.service"
+        else
+            print_red "Failed to restart rover-bno055.service"
+        fi
+    fi
     if [ -f /etc/systemd/system/rover-realsense.service ]; then
         sudo systemctl restart rover-realsense.service
         if [ $? -ne 0 ]; then
@@ -3185,13 +3321,22 @@ if [ -f /etc/systemd/system/roverrobotics.service ] || [ -f /etc/systemd/system/
     fi
     if [ -f /etc/systemd/system/rover-ublox.service ]; then
         # a skipped start (GPS switched off) is not a failure
-        sudo systemctl restart rover-ublox.service
-        print_green "Restarted rover-ublox.service"
+        if sudo systemctl restart rover-ublox.service; then
+            print_green "Restarted rover-ublox.service"
+        else
+            print_red "Failed to restart rover-ublox.service (systemctl status rover-ublox)"
+        fi
     fi
     echo ""
 fi
 
-print_bold "Installation process completed."
+if [ -n "$INSTALL_ERRORS" ]; then
+    print_red "Installation finished WITH ERRORS:"
+    printf '%b' "$INSTALL_ERRORS"
+    print_red "The steps after a failed one may not work. Fix the error above and run this script again."
+else
+    print_bold "Installation process completed."
+fi
 echo ""
 print_bold "Next steps"
 print_bold "----------"
@@ -3256,3 +3401,6 @@ echo ""
 fi
 print_yellow "  Reboot recommended, so the udev rules, the gs_usb module and the"
 print_yellow "  interface rename all take effect cleanly."
+
+# non-zero exit when a step failed, so scripts and CI that run this installer can tell
+[ -z "$INSTALL_ERRORS" ]

@@ -5,6 +5,9 @@ These scripts install ROS 2, clone and build the rover workspace, configure the
 robot for its wheels and controller, install udev rules, and optionally create
 a systemd service that starts the driver at boot.
 
+These scripts set up a real robot. To try the robots in simulation (Gazebo), use
+[Rover Land](https://github.com/RoverRobotics/rover_land) instead; it needs none of this.
+
 ---
 
 ## Before you begin
@@ -128,10 +131,8 @@ config and URDF:
 | 13 inch | `max_130_config.yaml` | 0.155 m (calibrated effective radius; nominal 0.1651) |
 | 15 inch | `max_150_config.yaml` | 0.1905 m |
 
-The 6.5 inch and 10 inch variants are being phased out and are not offered by
-the installer. Their configs (`max_65_config.yaml`, `max_100_config.yaml`) still
-ship in `roverrobotics_ros2` if you need them. Point `max.launch.py` at one by
-hand.
+The 6.5 inch and 10 inch variants are no longer supported: the installer does not
+offer them and `roverrobotics_ros2` no longer ships their configs.
 
 The installer sets both the config and the URDF in `max.launch.py` to match, and
 points `max_teleop.launch.py` at the same config so the controller speed limits
@@ -142,8 +143,9 @@ commanded velocity by the ratio of the two wheel radii.
 ### Controller: PS4 or PS5
 
 Every `*_teleop.launch.py` in `roverrobotics_ros2` ships pointed at
-`ps4_controller.launch.py`. The installer repoints them at whichever pad you
-select, so a PS5 (DualSense) works without hand-editing a launch file.
+`ps5_controller.launch.py`. The installer repoints them at whichever pad you
+select, so a PS4 (DualShock 4) works without hand-editing a launch file. With `-y`
+and no `-g`, the installer keeps the PS5.
 
 ### Gamepad button/axis mapping
 
@@ -167,7 +169,7 @@ and watchdogs, and nothing it does not.
 |---|---|---|
 | **Start the driver at boot** | off | `roverrobotics.service`, which launches the driver at boot, restarts it if it exits, and stops it gracefully so it brakes the motors |
 | **USB-CAN adapter** (CAN robots only) | on | `rovercan` udev rule, `can.service`, `can-watchdog` (restarts CAN if the link drops or the bus goes bus-off) and `can-selftest`; see [CAN interface naming](#can-interface-naming) |
-| **BNO055 IMU** | off | the patched IMU driver and `rover-bno055.service`, which runs the IMU on its own so that losing it never stops the robot: it clears the serial port before each start, waits for an IMU that appears late at boot, and restarts it if it exits. Also `imu-watchdog`, which restarts the IMU if `/imu/data` stops and reports when only removing the sensor's power can help. The IMU stays off until you switch it on in `accessories.yaml` |
+| **BNO055 IMU** | off | the patched IMU driver and, together with **Start the driver at boot**, `rover-bno055.service`, which runs the IMU on its own so that losing it never stops the robot: it clears the serial port before each start, waits for an IMU that appears late at boot, and restarts it if it exits. Also `imu-watchdog`, which restarts the IMU if `/imu/data` stops and reports when only removing the sensor's power can help. The IMU stays off until you switch it on in `accessories.yaml` |
 | **Intel RealSense** | off | the librealsense SDK and ROS wrapper; see below |
 | **Start the camera at boot** | off | `rover-realsense.service` with a boot delay and a USB reset, and `realsense-watchdog`, which restarts the camera if frames stop. Selects RealSense too |
 | **RPLIDAR S2** | off | the lidar driver |
@@ -312,7 +314,7 @@ What the service does for you:
 |---|---|
 | Receiver enumerates late at boot | waits up to 30 s for `/dev/ublox-gps` |
 | Receiver plugged in later | the GPS starts as soon as it appears |
-| Receiver missing | retries every 3 s, slowing to once a minute, and never gives up |
+| Receiver missing | waits 30 s for it, tries again 3 s later (so about every 33 s), and never gives up |
 | Receiver hung | a USB power-cycle of the receiver before every start |
 | Driver running but `/fix` silent | `gps-watchdog` restarts the GPS after two missed checks |
 | No satellite fix (indoors) | nothing: not a fault a restart can cure |
@@ -433,7 +435,8 @@ ticked by default. See [CAN interface naming](#can-interface-naming) below.
     --with-rs-service  Start the camera at boot, with watchdog (implies --with-realsense)
     --rmw NAME       ROS 2 middleware: cyclone (default on a Jetson), fastdds
                      or zenoh (experimental, Jazzy only). --with-cyclone,
-                     --no-cyclone and --with-zenoh are kept as aliases
+                     --no-cyclone (or --with-fastdds) and --with-zenoh are kept
+                     as aliases
     --with-cyclone   Use Cyclone DDS, set up so the robot
                      keeps working when it loses the network
     --domain-id N    ROS_DOMAIN_ID 0-101 (default: keep the one in ~/.bashrc)
@@ -498,10 +501,10 @@ which mode it settled on.
 |---|---|---|
 | `~/rover_workspace/` | ROS 2 workspace and source repos | `setup_rover.sh` |
 | `~/rover_setup.log` | Full output of every install step | `setup_rover.sh` |
-| `/etc/udev/rules.d/55-roverrobotics.rules` | Stable `/dev` names for ESCs, IMU, LIDAR, GPS; read access to a PS4/PS5 controller's raw reports, so the input manager can stop the robot when the controller link stalls | `setup_rover.sh` |
+| `/etc/udev/rules.d/55-roverrobotics.rules` | Stable `/dev` names for ESCs, IMU, LIDAR, GPS, read/write for the `dialout` group only (the installer adds you to it); read access to a PS4/PS5 controller's raw reports, so the input manager can stop the robot when the controller link stalls | `setup_rover.sh` |
 | `/etc/udev/rules.d/70-rover-gamepad.rules` | Rumble access for any other gamepad, through evdev force feedback. Separate from the 55- file because it matches `ID_INPUT_JOYSTICK`, which udev only sets at `60-input-id.rules` | `setup_rover.sh` |
 | `/etc/udev/rules.d/99-can-usb.rules` | Renames the USB-CAN adapter to `rovercan` | both |
-| `/etc/modules-load.d/gs_usb.conf` | Loads `gs_usb` at boot (Jetson only) | both |
+| `/etc/modules-load.d/gs_usb.conf` | Loads `gs_usb` at boot (Jetson only) | `setup_rover.sh` |
 | `/usr/sbin/enablecan` | Brings the CAN link up; resets the adapter only if the link is down, bus-off or silent | both |
 | `/etc/systemd/system/can.service` | Runs `enablecan` at boot | both |
 | `/usr/sbin/can-watchdog` + `.service` + `.timer` | Restarts `can.service` if the link drops or goes bus-off | `setup_rover.sh` |
@@ -618,6 +621,7 @@ and log lines are misleading.
 | Wheels keep turning for about a second after the service stops | Unit installed by an older `setup_rover.sh`, without the graceful-stop settings | Re-run `./setup_rover.sh --with-service`; the unit now sets `KillMode=mixed`, `KillSignal=SIGINT`, `TimeoutStopSec=15`, so the driver can brake the motors as it exits |
 | Wheels coast for about a second after the driver crashes | A hard crash or `kill -9` cannot send the brake; the VESCs hold the last command until their own timeout, then release | In VESC Tool, set a *Timeout Brake Current* on each VESC so it brakes instead of coasting when commands stop |
 | `UnicodeDecodeError` from colcon or rosdep | Non-UTF-8 locale | Re-run `./ros2_installation.sh`, which configures the locale |
+| `Permission denied` opening `/dev/rover-pro`, `/dev/rover-control`, `/dev/bno055` or another robot port from a terminal | The ports belong to the `dialout` group, and your login session started before the installer added you to it | Log out and in again (or reboot). Check with `id -nG`; if `dialout` is missing: `sudo usermod -aG dialout $USER` |
 | `apt update` signature error | Stale ROS keyring | `./ros2_installation.sh --refresh-keys` |
 | A step shows `FAILED` | See the lines printed under it | The whole output of that step is in `~/rover_setup.log` |
 | A step sits at 99%, `taking longer than usual` | Slow download or a slower computer, not a hang while the spinner turns | Wait; check `tail -f ~/rover_setup.log` in a second terminal to watch it |
@@ -648,8 +652,18 @@ place with `git pull --ff-only` rather than failing, and re-applies the CAN
 name, wheel size, controller and gamepad map every time, so re-running after a
 `git pull` is the supported way to restore them.
 
-Anything patched into the source tree is applied **before** `colcon build`. If
-you edit a launch file or config by hand afterwards, rebuild:
+Anything patched into the source tree is applied **before** `colcon build`, and a
+re-run rebuilds the workspace whenever it changed one of those files (for example
+`-g ps4` on a robot set up for a PS5). Before building, `rosdep` installs whatever
+the workspace packages declare (not the simulation package, not test-only
+dependencies).
+
+A re-run also brings the services that are already installed (driver, IMU, camera,
+GPS) in line with the middleware (`--rmw`) and `ROS_DOMAIN_ID` chosen this time, and
+restarts them, so the robot and your terminals keep seeing each other. Leaving
+`ROS_DOMAIN_ID` empty when asked removes it (ROS default 0).
+
+If you edit a launch file or config by hand afterwards, rebuild:
 
 ```bash
 cd ~/rover_workspace && colcon build
@@ -664,9 +678,9 @@ cd ~/rover_workspace && colcon build
 ```
 
 With no options it removes everything `setup_rover.sh` set up on the system:
-every service and watchdog (driver, CAN, camera, GPS), the helper scripts, the
-sudoers entries, the udev rules, the `gs_usb` module config, the Cyclone DDS
-setting and its config file, the `ROS_DOMAIN_ID` lines, the version hold on the GPS
+every service and watchdog (driver, CAN, camera, GPS, Zenoh router), the helper scripts, the
+sudoers entries, the udev rules, the `gs_usb` module config, the Cyclone DDS or Zenoh
+setting and its config files, the `ROS_DOMAIN_ID` lines, the version hold on the GPS
 driver, the install log and the workspace line in `~/.bashrc`. It keeps your
 workspace, ROS 2 and the NVIDIA software.
 
@@ -734,7 +748,7 @@ on a running robot no longer touches the adapter.
 ## Known limitations
 
 - The `_neo` URDF variants (`max_130_neo`, `max_150_neo`, `miti_neo`) are a different chassis, not a different wheel size. The installer does not select them; set them by hand in the launch file if you have that chassis.
-- MAX 6.5 inch and 10 inch are being phased out and are not selectable. Their configs still ship upstream.
+- MAX 6.5 inch and 10 inch are no longer supported (not selectable, and no configs upstream).
 - `device_port`, the MAX wheel size and the controller choice are edits to your local clone of `roverrobotics_ros2`. A `git pull` reverts them.
 
 ---

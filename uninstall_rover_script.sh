@@ -229,7 +229,7 @@ if [ "$DO_REALSENSE" = true ]; then
                'ros-*-realsense2-*' 2>/dev/null | awk '$1 ~ /^ii/ {print $2}')
         if [ -n "$pkgs" ]; then
             # shellcheck disable=SC2086
-            sudo apt-get purge -y $pkgs && print_green "Removed packages: $(echo $pkgs)"
+            sudo apt-get purge -y $pkgs && print_green "Removed packages: ${pkgs//$'\n'/ }"
         fi
         remove_files /etc/apt/sources.list.d/librealsense.list /etc/apt/keyrings/librealsense.pgp
     fi
@@ -237,7 +237,8 @@ fi
 
 # --- optional: ROS 2 ----------------------------------------------------------
 if [ "$DO_ROS" = true ]; then
-    distros=$(ls /opt/ros 2>/dev/null | tr '\n' ' ')
+    distros=""
+    for d in /opt/ros/*/; do [ -d "$d" ] && distros="$distros$(basename "$d") "; done
     echo ""
     if [ -n "$distros" ] && confirm "Remove ROS 2 ($distros)?"; then
         print_bold "ROS 2"
@@ -264,6 +265,8 @@ if [ "$DO_JETPACK" = true ]; then
         sudo apt-get purge -y nvidia-jetpack
         # CUDA's Nsight tools are the only files ever placed in it; keep the standard directory
         sudo mkdir -p /usr/local/bin
+        # single quotes on purpose: these are the exact lines setup_rover.sh wrote
+        # shellcheck disable=SC2016
         remove_lines "$HOME/.bashrc" 'export PATH=/usr/local/cuda/bin:$PATH' \
                                      'export LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH'
     fi
@@ -291,7 +294,7 @@ if [ "$DO_ROS" = true ] || [ "$DO_JETPACK" = true ] || [ "$DO_DOCKER" = true ] |
     rc=$(dpkg -l | awk '/^rc/ {print $2}')
     if [ -n "$rc" ]; then
         # shellcheck disable=SC2086
-        sudo dpkg --purge $rc >/dev/null 2>&1 && print_green "Removed leftover config of: $(echo $rc)"
+        sudo dpkg --purge $rc >/dev/null 2>&1 && print_green "Removed leftover config of: ${rc//$'\n'/ }"
     fi
     sudo apt-get clean && print_green "Cleared the apt download cache"
     sudo apt-get update >/dev/null 2>&1
