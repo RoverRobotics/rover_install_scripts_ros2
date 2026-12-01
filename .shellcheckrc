@@ -1,0 +1,4 @@
+# ShellCheck settings for every script in this repository (CI runs `shellcheck *.sh`).
+# SC2181: "check the exit code directly". The scripts deliberately test $? right after
+# run_with_progress so they can print a message for each outcome; that style is fine here.
+disable=SC2181

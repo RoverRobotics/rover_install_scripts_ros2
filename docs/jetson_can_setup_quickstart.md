@@ -133,7 +133,7 @@ out on one attempt.
 
 `device_port: "rovercan"` in the active robot config under
 `~/rover_workspace/src/roverrobotics_ros2/roverrobotics_driver/config/<model>_config.yaml`.
-Rebuild: `colcon build --symlink-install`.
+Rebuild: `cd ~/rover_workspace && colcon build` (without `--symlink-install`, like `setup_rover.sh`).
 
 ## 8. Reboot test
 

@@ -17,6 +17,7 @@
 #                                            udev rules, plugdev)       #
 #                ./setup_jetson_gamepad.sh --load       (+ modprobe)    #
 #                ./setup_jetson_gamepad.sh --uninstall                  #
+#                --keep: keep ~/gamepad_build after installing          #
 #                (do NOT prefix with sudo; sudo is called internally)   #
 #########################################################################
 
@@ -149,9 +150,11 @@ if [[ $DO_UNINSTALL -eq 1 ]]; then
   info "Uninstalling $PAD_MOD"
   mod_underscore="${PAD_MOD//-/_}"
   if lsmod | grep -q "^${mod_underscore} "; then
-    sudo modprobe -r "$PAD_MOD" 2>/dev/null \
-      && ok "Unloaded $PAD_MOD" \
-      || warn "Could not unload $PAD_MOD (a pad may be in use); it will be gone after a reboot"
+    if sudo modprobe -r "$PAD_MOD" 2>/dev/null; then
+      ok "Unloaded $PAD_MOD"
+    else
+      warn "Could not unload $PAD_MOD (a pad may be in use); it will be gone after a reboot"
+    fi
   fi
   removed=0
   for f in "$UPDATES_DIR/$PAD_MOD.ko" "$UPDATES_DIR/led-class-multicolor.ko"; do
@@ -295,9 +298,12 @@ info "Building $PAD_MOD with force feedback enabled"
   echo "PWD := \$(shell pwd)"
   echo ""
   echo "all:"
+  # make variables, not shell: single quotes on purpose
+  # shellcheck disable=SC2016
   printf '\t$(MAKE) -C $(KDIR) M=$(PWD) modules\n'
   echo ""
   echo "clean:"
+  # shellcheck disable=SC2016
   printf '\t$(MAKE) -C $(KDIR) M=$(PWD) clean\n'
 } > Makefile
 
@@ -435,13 +441,18 @@ ok "$PAD_MOD loaded (an 'unsigned module' taint warning is expected)"
 echo
 info "Current pad state"
 echo "  loaded:      $(lsmod | grep "^${PAD_MOD//-/_} " || echo 'not listed')"
-echo "  bound to:    $(ls /sys/bus/hid/drivers/ 2>/dev/null | tr '\n' ' ')"
-echo "  js devices:  $(ls /dev/input/js* 2>/dev/null | tr '\n' ' ' || echo none)"
+hid_drivers=""; for d in /sys/bus/hid/drivers/*/; do [ -d "$d" ] && hid_drivers="$hid_drivers$(basename "$d") "; done
+js_devices=""; for d in /dev/input/js*; do [ -e "$d" ] && js_devices="$js_devices$d "; done
+echo "  bound to:    ${hid_drivers:-none}"
+echo "  js devices:  ${js_devices:-none}"
 echo "  pad on USB:  $(lsusb 2>/dev/null | grep -iE '054c|045e' || echo 'none on USB (Bluetooth pads will not appear here)')"
 
 echo
 ok "Done. Roll back at any time with: $0 --uninstall"
 
-if [[ $KEEP_BUILD -eq 0 ]]; then
-  echo "  Build artifacts kept in $BUILD_DIR (remove it by hand when finished)."
+# the module is installed in $UPDATES_DIR now; the build folder is only needed with --keep
+if [[ $KEEP_BUILD -eq 1 ]]; then
+  echo "  Build artifacts kept in $BUILD_DIR (--keep; remove it by hand when finished)."
+elif [[ -n "$BUILD_DIR" && "$BUILD_DIR" == "$HOME/gamepad_build" && -d "$BUILD_DIR" ]]; then
+  cd "$HOME" && rm -rf -- "$BUILD_DIR" && echo "  Removed the build folder $BUILD_DIR (keep it next time with --keep)."
 fi

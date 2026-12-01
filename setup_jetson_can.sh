@@ -185,8 +185,8 @@ else
   sudo tee "$UDEV_RULE_DEST" > /dev/null <<'EOF'
 # Renames the gs_usb CAN adapter (VID 1d50 / PID 606f - candleLight family) to
 # stable name rovercan so enablecan does not depend on canX probe order.
-# NAME= does not work for socketcan (net_setup_link ignores it); RUN+= with
-# `ip link set` is used instead. Filename 99-* runs after 80-net-setup-link.rules.
+# Filename 99-* runs after 80-net-setup-link.rules, so this NAME= wins over the
+# default canN name (same rule as udev/99-can-usb.rules).
 SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", NAME="rovercan"
 EOF
 fi

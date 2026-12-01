@@ -131,8 +131,8 @@ CONFIG_INPUT_UINPUT=m
 
 > **`CONFIG_CAN_GS_USB=y` is written as built-in but the driver is a `tristate`, and a
 > build of this defconfig produces `gs_usb` as a module.** That is why the
-> `modules-load.d` step further down is needed at all - a genuinely built-in driver would
-> not need it.
+> `/etc/modules-load.d/gs_usb.conf` that `setup_rover.sh` writes is needed at all - a
+> genuinely built-in driver would not need it.
 
 > **Do not copy this block onto a JetPack 6 kernel.** On 5.15 the DualShock 4 binds to
 > `hid-sony`, not `hid-playstation`, and `HID_NINTENDO`, `NINTENDO_FF`, `STEAM_FF`,
@@ -207,8 +207,8 @@ sudo ./tools/l4t_update_initrd.sh
 ```
 
 Put the Jetson in **recovery mode** before flashing. Pick the flashing target that matches
-your board - see
-<https://docs.nvidia.com/jetson/archives/r36.4/DeveloperGuide/IN/QuickStart.html>.
+your board - see the Quick Start in the Jetson Linux Developer Guide for your release
+(linked from the [Jetson Linux downloads index](https://developer.nvidia.com/embedded/jetson-linux)).
 
 Orin Nano devkit, NVMe:
 
@@ -263,8 +263,9 @@ usually leaves out the udev rule.
 
 `setup_rover.sh` configures CAN but does not build the driver, so it checks for it first.
 On an image produced by this document the driver is already in the kernel and it will
-report `gs_usb kernel module available`. On a stock L4T kernel it stops and tells you to
-run `./setup_jetson_can.sh` first, which builds `gs_usb` as a module.
+report `gs_usb kernel module available`. On a stock L4T kernel it warns that `gs_usb` is
+missing and carries on without CAN: run `./setup_jetson_can.sh` (which builds `gs_usb` as a
+module) and then `setup_rover.sh` again.
 
 The controller works the same way: `setup_rover.sh` sets the pad map and udev rules but
 does not build the pad driver. If you added the gamepad options above you need nothing
@@ -307,5 +308,4 @@ if it is missing - `--install-ros` skips the prompt and runs `ros2_installation.
 ## Reference
 
 - [JetPack 7.2.1 downloads](https://developer.nvidia.com/embedded/jetpack/downloads/archive-7.2.1)
-- [Flashing quick start](https://docs.nvidia.com/jetson/archives/r36.4/DeveloperGuide/IN/QuickStart.html)
 - [Jetson Linux downloads index](https://developer.nvidia.com/embedded/jetson-linux)
