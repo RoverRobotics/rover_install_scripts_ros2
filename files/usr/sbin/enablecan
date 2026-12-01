@@ -24,7 +24,7 @@ fi
 # USB-level reset: gs_usb will not re-open after 'ip link set down' without
 # one. Match VID:PID, not the product string ("USB2CAN V3.3" varies).
 for devdir in /sys/bus/usb/devices/*; do
-  [ -r "$devdir/idVendor" ] && [ -r "$devdir/idProduct" ] || continue
+  { [ -r "$devdir/idVendor" ] && [ -r "$devdir/idProduct" ]; } || continue
   [ "$(cat "$devdir/idVendor")" = "$VID" ] || continue
   [ "$(cat "$devdir/idProduct")" = "$PID" ] || continue
   [ -w "$devdir/authorized" ] || continue

@@ -51,13 +51,16 @@ now=$(cut -d. -f1 /proc/uptime)
 [ -n "$since" ] && [ "$since" -gt 0 ] || exit 0
 [ $(( now - since / 1000000 )) -ge "$SETTLE" ] || exit 0
 
-export HOME=RUN_HOME_PLACEHOLDER
+export HOME=@HOME@
 # probe with the unit's own ROS env
 for kv in $(systemctl show "$UNIT" -p Environment --value); do
+    # shellcheck disable=SC2163  # $kv is NAME=value, so this exports NAME
     case "$kv" in ROS_*|RMW_*|CYCLONEDDS_*|ZENOH_*) export "$kv" ;; esac
 done
-source /opt/ros/ROS_DISTRO_PLACEHOLDER/setup.bash >/dev/null 2>&1
-source WORKSPACE_PLACEHOLDER/install/setup.bash   >/dev/null 2>&1
+# shellcheck source=/dev/null
+source /opt/ros/@ROS_DISTRO@/setup.bash >/dev/null 2>&1
+# shellcheck source=/dev/null
+source @WORKSPACE_DIR@/install/setup.bash   >/dev/null 2>&1
 
 for try in 1 2; do
     if "$PROBE" "$TOPIC" "$WAIT"; then

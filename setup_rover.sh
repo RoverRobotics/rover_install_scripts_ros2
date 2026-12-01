@@ -1105,8 +1105,6 @@ create_realsense_watchdog() {
     sudo chmod +x /usr/local/sbin/realsense-probe
 
     render_template usr/sbin/realsense-watchdog | sudo tee /usr/sbin/realsense-watchdog >/dev/null
-    sudo sed -i "s|RUN_HOME_PLACEHOLDER|$HOME|; s|ROS_DISTRO_PLACEHOLDER|$ROS_DISTRO|; s|WORKSPACE_PLACEHOLDER|$WORKSPACE_DIR|" \
-        /usr/sbin/realsense-watchdog
     sudo chmod +x /usr/sbin/realsense-watchdog
 
     render_template etc/systemd/system/realsense-watchdog.service | sudo tee /etc/systemd/system/realsense-watchdog.service >/dev/null
@@ -1149,8 +1147,6 @@ create_bno055_watchdog() {
     sudo chmod +x /usr/local/sbin/imu-probe
 
     render_template usr/sbin/imu-watchdog | sudo tee /usr/sbin/imu-watchdog >/dev/null
-    sudo sed -i "s|RUN_HOME_PLACEHOLDER|$HOME|; s|ROS_DISTRO_PLACEHOLDER|$ROS_DISTRO|; s|WORKSPACE_PLACEHOLDER|$WORKSPACE_DIR|" \
-        /usr/sbin/imu-watchdog
     sudo chmod +x /usr/sbin/imu-watchdog
 
     render_template etc/systemd/system/imu-watchdog.service | sudo tee /etc/systemd/system/imu-watchdog.service >/dev/null
@@ -1266,8 +1262,6 @@ create_gps_watchdog() {
     sudo chmod +x /usr/local/sbin/gps-probe
 
     render_template usr/sbin/gps-watchdog | sudo tee /usr/sbin/gps-watchdog >/dev/null
-    sudo sed -i "s|RUN_HOME_PLACEHOLDER|$HOME|; s|ROS_DISTRO_PLACEHOLDER|$ROS_DISTRO|; s|WORKSPACE_PLACEHOLDER|$WORKSPACE_DIR|" \
-        /usr/sbin/gps-watchdog
     sudo chmod +x /usr/sbin/gps-watchdog
 
     render_template etc/systemd/system/gps-watchdog.service | sudo tee /etc/systemd/system/gps-watchdog.service >/dev/null

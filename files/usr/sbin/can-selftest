@@ -17,9 +17,10 @@ dump_context() {
   echo "host:      $(hostname)"
   echo "kernel:    $(uname -r)"
   echo "l4t:       $(head -1 /etc/nv_tegra_release 2>/dev/null)"
-  echo "model:     $(cat /proc/device-tree/model 2>/dev/null | tr -d '\0')"
+  echo "model:     $(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
   echo "uptime:    $(uptime -p 2>/dev/null)"
   # read the config from the running driver; guessing the wrong file misleads a diagnosis
+  # shellcheck disable=SC2009  # needs the full command line to read --params-file
   CFG=$(ps -eo args 2>/dev/null | grep -F 'roverrobotics_driver/roverrobotics_driver' | grep -v grep          | sed -n 's/.*--params-file \([^ ]*\).*/\1/p' | head -1)
   if [ -n "$CFG" ]; then
     echo "config:    $CFG (from the running driver)"
@@ -37,9 +38,9 @@ dump_context() {
   echo
   echo "##### usb and interface naming"
   lsusb | grep -i "$VID:$PID" || echo "NO $VID:$PID ON USB"
-  echo "rovercan driver: $(basename $(readlink -f /sys/class/net/$IFACE/device/driver 2>/dev/null) 2>/dev/null)"
-  for i in /sys/class/net/can* /sys/class/net/$IFACE; do
-    [ -e "$i" ] && echo "  $(basename $i) -> $(basename $(readlink -f $i/device/driver 2>/dev/null) 2>/dev/null)"
+  echo "rovercan driver: $(basename "$(readlink -f "/sys/class/net/$IFACE/device/driver" 2>/dev/null)" 2>/dev/null)"
+  for i in /sys/class/net/can* "/sys/class/net/$IFACE"; do
+    [ -e "$i" ] && echo "  $(basename "$i") -> $(basename "$(readlink -f "$i/device/driver" 2>/dev/null)" 2>/dev/null)"
   done
   echo
   echo "##### link, sample 1"
@@ -96,6 +97,7 @@ fi
 
 # Remember what to put back.
 DRIVER_WAS=$(systemctl is-active roverrobotics.service 2>/dev/null)
+# shellcheck disable=SC2317  # runs from the EXIT trap below
 restore() {
   ip link set "$IFACE" down 2>/dev/null
   # clear both test modes; leaving listen-only set would stop the robot driving
@@ -235,4 +237,4 @@ chmod 644 "$LOG" 2>/dev/null
 echo
 echo "Full log, including the link counters and journals: $LOG"
 echo "Send that one file; it carries no passwords or keys."
-exit $RC
+exit "$RC"

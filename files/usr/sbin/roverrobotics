@@ -11,7 +11,9 @@ for f in "$ROS_SETUP" "$WS_SETUP"; do
   fi
 done
 
+# shellcheck source=/dev/null
 source "$ROS_SETUP"
+# shellcheck source=/dev/null
 source "$WS_SETUP"
 
 # exec so systemd supervises ros2 launch, not a wrapper shell
