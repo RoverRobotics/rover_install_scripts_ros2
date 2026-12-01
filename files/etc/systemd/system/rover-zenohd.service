@@ -1,0 +1,18 @@
+[Unit]
+Description=Zenoh router for ROS 2 on this computer
+# every ROS node needs it to discover the others, so it comes up first
+Before=roverrobotics.service rover-realsense.service rover-ublox.service rover-bno055.service
+After=local-fs.target
+# no burst cap; RestartSec below is the backoff
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@USER@
+Environment=HOME=@HOME@
+ExecStart=/bin/bash /usr/sbin/rover-zenohd
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

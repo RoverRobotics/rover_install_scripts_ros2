@@ -1,0 +1,18 @@
+[Unit]
+Description=Bring up CAN interface
+After=network.target
+Wants=network.target
+# no burst cap, so an adapter plugged in later is still picked up
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/enablecan
+RemainAfterExit=true
+TimeoutStartSec=45
+Restart=on-failure
+# without this systemd retries every ~100ms and storms the journal
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

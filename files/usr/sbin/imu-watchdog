@@ -1,0 +1,87 @@
+#!/bin/bash
+# Restart rover-bno055.service when the IMU topic goes quiet, and say so plainly when
+# software has run out of options. Overridable by env for testing.
+TOPIC=${IMU_TOPIC:-/imu/data}
+UNIT=${IMU_UNIT:-rover-bno055.service}
+PROBE=/usr/local/sbin/imu-probe
+SETTLE=${IMU_SETTLE:-45}
+WAIT=${IMU_WAIT:-6}
+# consecutive failed cycles before we stop blaming software
+ATTEMPTS=${IMU_ATTEMPTS:-5}
+STATE=${IMU_STATE:-/run/rover-imu-watchdog.fails}
+FLAG=${IMU_FLAG:-/run/rover-imu-unrecoverable}
+# the flag above is in /run, which is cleared by a reboot, and so is the journal's memory
+# of why: this file is the record that survives the power cycle the escalation asks for
+EVENTS=${IMU_EVENTS:-/var/log/rover-imu-events.log}
+
+note() {
+    printf '%s %s\n' "$(date -Is)" "$1" >> "$EVENTS" 2>/dev/null || return 0
+    # one line an event, but never let it grow without limit
+    if [ "$(wc -l < "$EVENTS" 2>/dev/null || echo 0)" -gt 400 ]; then
+        tail -n 200 "$EVENTS" > "$EVENTS.tmp" 2>/dev/null &&
+            mv "$EVENTS.tmp" "$EVENTS" 2>/dev/null
+    fi
+}
+
+# switched off in accessories.yaml: nothing to do
+/usr/local/sbin/rover-imu-active --no-wait >/dev/null 2>&1 || exit 0
+# 'activating' counts: with the sensor missing the unit never leaves its device wait,
+# and that is exactly when the bridge needs reporting
+case "$(systemctl is-active "$UNIT")" in
+    active|activating) ;;
+    *) exit 0 ;;
+esac
+
+# a bridge missing from the USB bus is conclusive whenever it happens, including a boot
+# with no IMU attached, where the unit never reaches active and so has no timestamp to
+# measure against: say so once, and no restart can help
+if ! lsusb | grep -qi '0403:6014'; then
+    if [ ! -e "$FLAG" ]; then
+        echo "imu-watchdog: FT232H 0403:6014 is not on the USB bus; the IMU bridge or its cable needs attention, a restart cannot fix this"
+        date -Is > "$FLAG"
+        note "UNRECOVERABLE: FT232H 0403:6014 not on the USB bus; bridge or cable needs attention"
+    fi
+    exit 0
+fi
+
+# past here the topic is judged, so do not judge a start that is still coming up
+since=$(systemctl show "$UNIT" -p ActiveEnterTimestampMonotonic --value)
+# seconds in bash arithmetic: mawk's %d saturates at 2^31 and silently disabled this check
+now=$(cut -d. -f1 /proc/uptime)
+[ -n "$since" ] && [ "$since" -gt 0 ] || exit 0
+[ $(( now - since / 1000000 )) -ge "$SETTLE" ] || exit 0
+
+export HOME=@HOME@
+# probe with the unit's own ROS env
+for kv in $(systemctl show "$UNIT" -p Environment --value); do
+    # shellcheck disable=SC2163  # $kv is NAME=value, so this exports NAME
+    case "$kv" in ROS_*|RMW_*|CYCLONEDDS_*|ZENOH_*) export "$kv" ;; esac
+done
+# shellcheck source=/dev/null
+source /opt/ros/@ROS_DISTRO@/setup.bash >/dev/null 2>&1
+# shellcheck source=/dev/null
+source @WORKSPACE_DIR@/install/setup.bash   >/dev/null 2>&1
+
+for try in 1 2; do
+    if "$PROBE" "$TOPIC" "$WAIT"; then
+        if [ -e "$FLAG" ] || [ -e "$STATE" ]; then
+            note "recovered: $TOPIC publishing again after $(cat "$STATE" 2>/dev/null || echo 0) failed cycle(s)"
+        fi
+        rm -f "$STATE" "$FLAG"
+        exit 0
+    fi
+    [ "$try" = 1 ] && sleep 3
+done
+
+fails=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 ))
+echo "$fails" > "$STATE"
+
+echo "imu-watchdog: nothing on $TOPIC across two ${WAIT}s probes (failed cycle $fails); restarting $UNIT"
+systemctl restart "$UNIT"
+
+if [ "$fails" -ge "$ATTEMPTS" ] && [ ! -e "$FLAG" ]; then
+    echo "imu-watchdog: IMU still quiet after $fails recovery cycles; it needs its power removed (a USB re-enumeration cannot reset a latched sensor)"
+    date -Is > "$FLAG"
+    note "UNRECOVERABLE: still quiet after $fails recovery cycles; the sensor needs its power removed"
+fi
+exit 0

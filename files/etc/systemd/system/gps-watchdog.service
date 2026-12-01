@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart rover-ublox.service if the GPS has stopped publishing
+After=rover-ublox.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=120
+ExecStart=/usr/sbin/gps-watchdog

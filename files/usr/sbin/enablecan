@@ -1,0 +1,118 @@
+#!/bin/bash
+# Bring up the rover's USB-CAN adapter.
+# IFACE is the udev name from 99-can-usb.rules, not a kernel canN name.
+IFACE=@CAN_IFACE@
+BITRATE=@CAN_BITRATE@
+DBITRATE=@CAN_DBITRATE@
+VID=@CAN_VID@
+PID=@CAN_PID@
+reset_done=0
+
+# root under systemd, sudo when run by hand; unconditional sudo hangs on a
+# shell with no tty
+if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
+
+# Already up and receiving: leave it alone. A USB reset of an adapter that is running
+# can wedge it until it is physically replugged.
+state=$(ip -brief link show "$IFACE" 2>/dev/null | awk '{print $2}')
+cstate=$(ip -details link show "$IFACE" 2>/dev/null | grep -o 'can state [A-Z-]*' | awk '{print $3}')
+if [ "$state" = "UP" ] && [ "$cstate" != "BUS-OFF" ] && timeout 2 candump -n 1 "$IFACE" >/dev/null 2>&1; then
+  echo "enablecan: $IFACE is already up and receiving; adapter left as it is"
+  exit 0
+fi
+
+# USB-level reset: gs_usb will not re-open after 'ip link set down' without
+# one. Match VID:PID, not the product string ("USB2CAN V3.3" varies).
+for devdir in /sys/bus/usb/devices/*; do
+  { [ -r "$devdir/idVendor" ] && [ -r "$devdir/idProduct" ]; } || continue
+  [ "$(cat "$devdir/idVendor")" = "$VID" ] || continue
+  [ "$(cat "$devdir/idProduct")" = "$PID" ] || continue
+  [ -w "$devdir/authorized" ] || continue
+  echo "enablecan: resetting USB adapter at $(basename "$devdir") ($VID:$PID)"
+  echo 0 > "$devdir/authorized"
+  sleep 2
+  echo 1 > "$devdir/authorized"
+  reset_done=1
+done
+
+if [ "$reset_done" -eq 0 ]; then
+  echo "enablecan: no $VID:$PID adapter found on the USB bus to reset" >&2
+fi
+
+# settle first, then poll: an immediate 'ip link show' can match the dying
+# netdev, which then disappears before 'ip link set up'
+sleep 3
+
+for _ in $(seq 20); do
+  ip link show "$IFACE" >/dev/null 2>&1 && break
+  sleep 0.5
+done
+
+if ! ip link show "$IFACE" >/dev/null 2>&1; then
+  echo "enablecan: $IFACE did not appear within 10s." >&2
+  echo "           Either the USB-CAN adapter is not connected, or" >&2
+  echo "           /etc/udev/rules.d/99-can-usb.rules is missing." >&2
+  echo "           Present CAN interfaces: $(ip -brief link show type can 2>/dev/null | awk '{print $1}' | tr '\n' ' ')" >&2
+  echo "           Diagnose with: sudo can-selftest" >&2
+  exit 1
+fi
+
+# an unwired mttcan comes up UP and ERROR-ACTIVE but carries no data
+drv=$(basename "$(readlink -f "/sys/class/net/$IFACE/device/driver" 2>/dev/null)" 2>/dev/null)
+if [ "$drv" = "mttcan" ]; then
+  echo "enablecan: WARNING: $IFACE is an onboard mttcan controller, not the USB" >&2
+  echo "           adapter. Unless something is wired to it this bus will be" >&2
+  echo "           silent. Check /etc/udev/rules.d/99-can-usb.rules." >&2
+elif [ -n "$drv" ] && [ "$drv" != "gs_usb" ]; then
+  echo "enablecan: note: $IFACE is driven by '$drv', not gs_usb."
+fi
+
+# gs_usb supports neither CAN-FD nor berr-reporting, and 'ip' rejects the
+# whole command if any one option is unsupported. Degrade a step at a time.
+configure_and_up() {
+  # bitrate cannot be changed while the interface is up
+  $SUDO ip link set down "$IFACE" 2>/dev/null
+
+  local mode
+  if $SUDO ip link set "$IFACE" type can bitrate "$BITRATE" sjw 2 \
+          dbitrate "$DBITRATE" dsjw 15 berr-reporting on fd on 2>/dev/null; then
+    mode="CAN-FD ($BITRATE/$DBITRATE)"
+  elif $SUDO ip link set "$IFACE" type can bitrate "$BITRATE" sjw 2 berr-reporting on 2>/dev/null; then
+    mode="classic CAN ($BITRATE) with berr-reporting"
+  elif $SUDO ip link set "$IFACE" type can bitrate "$BITRATE" sjw 2 2>/dev/null; then
+    mode="classic CAN ($BITRATE), no FD or berr-reporting"
+  else
+    return 1
+  fi
+
+  $SUDO ip link set up "$IFACE" 2>/dev/null || return 1
+  echo "enablecan: $IFACE configured as $mode"
+  return 0
+}
+
+# retry as a unit; piecemeal retries hide the race above
+ok=0
+for attempt in 1 2 3; do
+  if configure_and_up; then ok=1; break; fi
+  echo "enablecan: attempt $attempt to configure $IFACE failed; retrying in 2s" >&2
+  sleep 2
+done
+
+if [ "$ok" -ne 1 ]; then
+  echo "enablecan: failed to configure and bring up $IFACE after 3 attempts" >&2
+  exit 1
+fi
+
+# verify, so Restart=on-failure can fire. Checks the LINK only; a bus with
+# no other node powered still comes UP and sits in ERROR-PASSIVE. When the
+# link is up but carries nothing, 'can-selftest' says whether the adapter or
+# the rover is at fault.
+for _ in $(seq 10); do
+  if [ "$(ip -brief link show "$IFACE" 2>/dev/null | awk '{print $2}')" = "UP" ]; then
+    echo "enablecan: $IFACE is UP (if no traffic follows, run: sudo can-selftest)"
+    exit 0
+  fi
+  sleep 0.5
+done
+echo "enablecan: $IFACE did not come UP" >&2
+exit 1

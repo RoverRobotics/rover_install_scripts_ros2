@@ -1,0 +1,2 @@
+# Give the USB-CAN adapter a stable name. 1d50:606f = gs_usb (CANable etc).
+SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="@CAN_VID@", ATTRS{idProduct}=="@CAN_PID@", NAME="@CAN_IFACE@"

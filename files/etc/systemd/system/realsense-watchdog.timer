@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically verify the RealSense is publishing frames
+
+[Timer]
+OnBootSec=20
+OnUnitActiveSec=20
+AccuracySec=1
+Unit=realsense-watchdog.service
+
+[Install]
+WantedBy=timers.target

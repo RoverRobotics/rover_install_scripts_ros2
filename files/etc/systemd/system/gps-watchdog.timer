@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically verify the GPS is publishing
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=30
+AccuracySec=1
+Unit=gps-watchdog.service
+
+[Install]
+WantedBy=timers.target

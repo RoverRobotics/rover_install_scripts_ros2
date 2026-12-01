@@ -1,0 +1,5 @@
+#!/bin/bash
+# shellcheck source=/dev/null
+source /opt/ros/@ROS_DISTRO@/setup.bash
+export ZENOH_ROUTER_CONFIG_URI=@ZENOH_ROUTER_JSON@
+exec ros2 run rmw_zenoh_cpp rmw_zenohd

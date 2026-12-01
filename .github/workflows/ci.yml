@@ -38,6 +38,15 @@ jobs:
       - name: ShellCheck
         run: shellcheck --external-sources *.sh tests/*.sh
 
+      # the files setup_rover.sh installs (files/): shell scripts by their #! line, Python helpers too
+      - name: Installed scripts (files/)
+        run: |
+          shell=$(grep -rlE '^#!.*(bash|/sh)' files/)
+          python=$(grep -rlE '^#!.*python' files/)
+          for f in $shell; do echo "bash -n $f"; bash -n "$f"; done
+          shellcheck $shell
+          for f in $python; do echo "python3 parse $f"; python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$f"; done
+
   install-test:
     name: install-test (${{ matrix.distro }})
     needs: shellcheck

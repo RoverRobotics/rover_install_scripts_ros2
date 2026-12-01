@@ -1,0 +1,20 @@
+#!/bin/bash
+# Run from can-watchdog.timer every 10s.
+IFACE=@CAN_IFACE@
+
+state=$(ip -brief link show "$IFACE" 2>/dev/null | awk '{print $2}')
+# a bus-off interface still reports UP, and gs_usb cannot restart itself from it (no restart-ms)
+cstate=$(ip -details link show "$IFACE" 2>/dev/null | grep -o 'can state [A-Z-]*' | awk '{print $3}')
+[ "$state" = "UP" ] && [ "$cstate" != "BUS-OFF" ] && exit 0
+[ "$cstate" = "BUS-OFF" ] && state="UP but BUS-OFF"
+
+# say whether the adapter is even plugged in
+if lsusb 2>/dev/null | grep -qi "@CAN_VID@:@CAN_PID@"; then
+    detail="adapter present on USB"
+else
+    detail="adapter NOT present on USB, check the cable"
+fi
+
+echo "can-watchdog: $IFACE is ${state:-missing} ($detail); restarting can.service"
+echo "can-watchdog: if this repeats, run: sudo can-selftest"
+systemctl restart can.service

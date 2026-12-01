@@ -27,10 +27,38 @@ ROVER_ROS2_DIR="$WORKSPACE_DIR/src/roverrobotics_ros2"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASEDIR="$SCRIPT_DIR"
 
+# Every file this installer writes onto the system (services, timers, watchdogs, CAN scripts,
+# udev rules) lives under files/ at the path it is installed to, e.g.
+# files/etc/systemd/system/can.service. @NAME@ in a template is replaced by the value of the
+# shell variable NAME (a local of the calling function works too); everything else is copied
+# as it is. Usage: render_template etc/systemd/system/can.service | sudo tee /etc/systemd/system/can.service
+render_template() {
+    local tmpl="$BASEDIR/files/$1" content name
+    if [ ! -f "$tmpl" ]; then
+        print_red "Missing template files/$1 (is the repository complete?)" >&2
+        return 1
+    fi
+    content=$(cat "$tmpl"; echo x)          # the x keeps trailing newlines
+    content=${content%x}
+    for name in $(grep -oE '@[A-Za-z_][A-Za-z0-9_]*@' "$tmpl" | sort -u | tr -d @); do
+        if [ -z "${!name+set}" ]; then
+            print_red "files/$1 needs the variable $name, which is not set" >&2
+            return 1
+        fi
+        content=${content//"@$name@"/"${!name}"}
+    done
+    printf '%s' "$content"
+}
+
 CAN_IFACE=rovercan   # stable udev name; canN is not stable across boots
+# the CAN_* values are read by the files/ templates through render_template
+# shellcheck disable=SC2034
 CAN_VID=1d50         # gs_usb: CANable / candleLight / InnoMaker USB2CAN V3.3
+# shellcheck disable=SC2034
 CAN_PID=606f
+# shellcheck disable=SC2034
 CAN_BITRATE=500000
+# shellcheck disable=SC2034
 CAN_DBITRATE=2000000
 
 #########################################################################
@@ -1046,25 +1074,7 @@ install_realsense_ros() {
 }
 
 create_realsense_service() {
-    sudo tee /usr/local/sbin/reset_realsense_usb.sh >/dev/null <<'EOF_RSRESET'
-#!/bin/bash
-# Power-cycle the RealSense over USB before the camera node starts, to recover
-# from the enumeration failures the D435i is prone to. Always exits 0: no
-# camera fitted must not stop the service from trying.
-for dev in /sys/bus/usb/devices/*/product; do
-  if grep -qi "RealSense" "$dev" 2>/dev/null; then
-    usb_path=$(dirname "$dev")
-    auth_file="${usb_path}/authorized"
-    if [ -w "$auth_file" ]; then
-      echo 0 > "$auth_file"
-      sleep 1
-      echo 1 > "$auth_file"
-      echo "reset_realsense_usb: power-cycled $(basename "$usb_path")"
-    fi
-  fi
-done
-exit 0
-EOF_RSRESET
+    render_template usr/local/sbin/reset_realsense_usb.sh | sudo tee /usr/local/sbin/reset_realsense_usb.sh >/dev/null
     sudo chmod +x /usr/local/sbin/reset_realsense_usb.sh
 
     # The unit runs 'sudo -n' as $USER, which fails without a NOPASSWD rule.
@@ -1078,31 +1088,7 @@ EOF_RSRESET
         print_yellow "  the service will not be able to reset the camera over USB."
     fi
 
-    sudo tee /etc/systemd/system/rover-realsense.service >/dev/null <<EOF_RSSVC
-[Unit]
-Description=Intel RealSense camera ROS 2 node
-Wants=network-online.target
-After=network-online.target
-# no burst cap: tripping it would leave the camera down until someone noticed
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-User=$USER
-Environment=HOME=$HOME
-WorkingDirectory=$HOME
-# a camera missing at boot never recovers, so let USB enumerate it first
-ExecStartPre=/bin/sleep 20
-# leading '-' so a missing sudoers rule cannot stop the camera starting at all
-ExecStartPre=-/usr/bin/sudo -n /usr/local/sbin/reset_realsense_usb.sh
-ExecStart=/bin/bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash && source $WORKSPACE_DIR/install/setup.bash && exec ros2 launch realsense2_camera rs_launch.py'
-Restart=always
-# every restart re-runs the USB reset, so keep some distance between attempts
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF_RSSVC
+    render_template etc/systemd/system/rover-realsense.service | sudo tee /etc/systemd/system/rover-realsense.service >/dev/null
 
     add_ros_env /etc/systemd/system/rover-realsense.service
 
@@ -1115,145 +1101,20 @@ EOF_RSSVC
 
 # The node can stay up while publishing nothing, which systemd cannot see; judge the topic.
 create_realsense_watchdog() {
-    sudo tee /usr/local/sbin/realsense-probe >/dev/null <<'EOF_RSPROBE'
-#!/usr/bin/env python3
-# Exit 0 if a frame arrives on the topic within the timeout, else 1.
-import sys, time
-import rclpy
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image
-
-topic   = sys.argv[1] if len(sys.argv) > 1 else '/camera/camera/color/image_raw'
-timeout = float(sys.argv[2]) if len(sys.argv) > 2 else 15.0
-
-rclpy.init(args=None)
-node = rclpy.create_node('realsense_probe')
-seen = []
-# best effort: a reliable subscriber never matches an image publisher
-node.create_subscription(Image, topic, lambda _m: seen.append(1),
-                         qos_profile_sensor_data)
-
-deadline = time.monotonic() + timeout
-while rclpy.ok() and not seen and time.monotonic() < deadline:
-    rclpy.spin_once(node, timeout_sec=0.2)
-
-node.destroy_node()
-rclpy.shutdown()
-sys.exit(0 if seen else 1)
-EOF_RSPROBE
+    render_template usr/local/sbin/realsense-probe | sudo tee /usr/local/sbin/realsense-probe >/dev/null
     sudo chmod +x /usr/local/sbin/realsense-probe
 
-    sudo tee /usr/sbin/realsense-watchdog >/dev/null <<'EOF_RSWD'
-#!/bin/bash
-# Restart rover-realsense.service when a RealSense is on USB but no frames arrive.
-TOPIC=/camera/camera/color/image_raw
-UNIT=rover-realsense.service
-PROBE=/usr/local/sbin/realsense-probe
-SETTLE=15
-WAIT=6
-
-# no camera fitted, or the unit is stopped on purpose: nothing to do
-lsusb | grep -qiE '8086:0b[0-9a-f]{2}' || exit 0
-systemctl is-active --quiet "$UNIT" || exit 0
-
-# give a fresh start time to open the sensors
-since=$(systemctl show "$UNIT" -p ActiveEnterTimestampMonotonic --value)
-# seconds in bash arithmetic: mawk's %d saturates at 2^31 and silently disabled this check
-now=$(cut -d. -f1 /proc/uptime)
-[ -n "$since" ] && [ "$since" -gt 0 ] || exit 0
-[ $(( now - since / 1000000 )) -ge "$SETTLE" ] || exit 0
-
-export HOME=RUN_HOME_PLACEHOLDER
-# probe with the unit's own ROS env
-for kv in $(systemctl show "$UNIT" -p Environment --value); do
-    case "$kv" in ROS_*|RMW_*|CYCLONEDDS_*|ZENOH_*) export "$kv" ;; esac
-done
-source /opt/ros/ROS_DISTRO_PLACEHOLDER/setup.bash >/dev/null 2>&1
-source WORKSPACE_PLACEHOLDER/install/setup.bash   >/dev/null 2>&1
-
-"$PROBE" "$TOPIC" "$WAIT" && exit 0
-sleep 3
-"$PROBE" "$TOPIC" "$WAIT" && exit 0
-
-echo "realsense-watchdog: no frame on $TOPIC across two ${WAIT}s probes; restarting $UNIT"
-systemctl restart "$UNIT"
-EOF_RSWD
-    sudo sed -i "s|RUN_HOME_PLACEHOLDER|$HOME|; s|ROS_DISTRO_PLACEHOLDER|$ROS_DISTRO|; s|WORKSPACE_PLACEHOLDER|$WORKSPACE_DIR|" \
-        /usr/sbin/realsense-watchdog
+    render_template usr/sbin/realsense-watchdog | sudo tee /usr/sbin/realsense-watchdog >/dev/null
     sudo chmod +x /usr/sbin/realsense-watchdog
 
-    sudo tee /etc/systemd/system/realsense-watchdog.service >/dev/null <<'EOF_RSWDSVC'
-[Unit]
-Description=Restart rover-realsense.service if the camera has stopped publishing
-After=rover-realsense.service
+    render_template etc/systemd/system/realsense-watchdog.service | sudo tee /etc/systemd/system/realsense-watchdog.service >/dev/null
 
-[Service]
-Type=oneshot
-TimeoutStartSec=120
-ExecStart=/usr/sbin/realsense-watchdog
-EOF_RSWDSVC
-
-    sudo tee /etc/systemd/system/realsense-watchdog.timer >/dev/null <<'EOF_RSWDTMR'
-[Unit]
-Description=Periodically verify the RealSense is publishing frames
-
-[Timer]
-OnBootSec=20
-OnUnitActiveSec=20
-AccuracySec=1
-Unit=realsense-watchdog.service
-
-[Install]
-WantedBy=timers.target
-EOF_RSWDTMR
+    render_template etc/systemd/system/realsense-watchdog.timer | sudo tee /etc/systemd/system/realsense-watchdog.timer >/dev/null
 }
 
 # Flushes the BNO055 UART before each driver start, so a desynced port cannot sustain a restart loop.
 create_bno055_reset() {
-    sudo tee /usr/local/sbin/reset_bno055_usb.sh >/dev/null <<'EOF_IMURESET'
-#!/bin/bash
-# Flush the BNO055 serial port; power-cycle its FT232H only if the port is missing.
-# Always exits 0 so the driver still starts without an IMU.
-PORT=/dev/bno055
-
-if [ -e "$PORT" ]; then
-  python3 - "$PORT" <<'PY' 2>/dev/null || true
-import os, sys, termios, time
-try:
-    fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-except OSError:
-    sys.exit(0)
-try:
-    termios.tcflush(fd, termios.TCIOFLUSH)
-    time.sleep(0.2)
-    try:
-        while os.read(fd, 4096):
-            pass
-    except OSError:
-        pass
-    termios.tcflush(fd, termios.TCIOFLUSH)
-    print("reset_bno055_usb: flushed %s" % sys.argv[1])
-finally:
-    os.close(fd)
-PY
-  exit 0
-fi
-
-for idv in /sys/bus/usb/devices/*/idVendor; do
-  dev="${idv%/idVendor}"
-  [ "$(cat "$idv" 2>/dev/null)" = "0403" ] || continue
-  [ "$(cat "$dev/idProduct" 2>/dev/null)" = "6014" ] || continue
-  auth="$dev/authorized"
-  if [ -w "$auth" ]; then
-    echo 0 > "$auth"; sleep 1
-    echo 1 > "$auth"
-    echo "reset_bno055_usb: power-cycled FT232H at $(basename "$dev")"
-    command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=5
-    sleep 2   # BNO055 needs time to boot before the node opens it
-  fi
-done
-exit 0
-EOF_IMURESET
+    render_template usr/local/sbin/reset_bno055_usb.sh | sudo tee /usr/local/sbin/reset_bno055_usb.sh >/dev/null
     sudo chmod +x /usr/local/sbin/reset_bno055_usb.sh
 
     echo "$USER ALL=(root) NOPASSWD: /usr/local/sbin/reset_bno055_usb.sh" \
@@ -1269,212 +1130,28 @@ EOF_IMURESET
 # The IMU gets its own service, like the GPS: a wedged sensor must not stop the robot driving,
 # and every restart then re-flushes or re-enumerates its USB bridge on the way back up.
 create_bno055_service() {
+    # shellcheck disable=SC2034  # read by the template through render_template
     local accessories="$WORKSPACE_DIR/install/roverrobotics_driver/share/roverrobotics_driver/config/accessories.yaml"
 
-    sudo tee /usr/local/sbin/rover-imu-active >/dev/null <<EOF_IMUACTIVE
-#!/usr/bin/env python3
-# Exit 0 if bno055 is set active in the installed accessories.yaml, else 1.
-import sys
-import time
-import yaml
-try:
-    with open('$accessories') as f:
-        cfg = yaml.safe_load(f) or {}
-except OSError:
-    sys.exit(1)
-imu = (cfg.get('bno055') or {}).get('ros__parameters') or {}
-if imu.get('active', False) is True:
-    sys.exit(0)
-print('rover-bno055: IMU is off (active: false under bno055 in accessories.yaml)')
-# systemd 249 (Jammy) has no restart backoff, so without this pause a switched-off
-# sensor is skipped and retried every 3 s forever. --no-wait is for callers that
-# only want the answer, like imu-watchdog.
-if '--no-wait' not in sys.argv:
-    time.sleep(30)
-sys.exit(1)
-EOF_IMUACTIVE
+    render_template usr/local/sbin/rover-imu-active | sudo tee /usr/local/sbin/rover-imu-active >/dev/null
     sudo chmod +x /usr/local/sbin/rover-imu-active
 
-    sudo tee /etc/systemd/system/rover-bno055.service >/dev/null <<EOF_IMUSVC
-[Unit]
-Description=BNO055 IMU ROS 2 node
-Wants=network-online.target
-# ordering only: no PartOf, so a driver restart does not bounce the IMU and an IMU
-# problem never reaches the driver
-After=network-online.target roverrobotics.service
-# never give up: the IMU can wedge or be unplugged and come back
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-User=$USER
-Environment=HOME=$HOME
-WorkingDirectory=$HOME
-ExecCondition=/usr/local/sbin/rover-imu-active
-# flush the port, or re-enumerate the FT232H if the port is gone, before every start
-ExecStartPre=-/usr/bin/sudo -n /usr/local/sbin/reset_bno055_usb.sh
-# the bridge may enumerate late at boot or after the reset
-ExecStartPre=/bin/bash -c 'for i in \$(seq 30); do [ -e /dev/bno055 ] && exit 0; sleep 1; done; echo "rover-bno055: /dev/bno055 not found"; exit 1'
-ExecStart=/bin/bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash && source $WORKSPACE_DIR/install/setup.bash && exec ros2 launch roverrobotics_driver imu.launch.py'
-Restart=always
-# a missing sensor backs off through the 30 s device wait below, not through
-# RestartSteps/RestartMaxDelaySec, which systemd 249 on Jammy ignores
-RestartSec=3
-KillMode=mixed
-KillSignal=SIGINT
-TimeoutStopSec=15
-
-[Install]
-WantedBy=multi-user.target
-EOF_IMUSVC
+    render_template etc/systemd/system/rover-bno055.service | sudo tee /etc/systemd/system/rover-bno055.service >/dev/null
 
     add_ros_env /etc/systemd/system/rover-bno055.service
 }
 
 # The node can stay up while publishing nothing, which systemd cannot see; judge the topic.
 create_bno055_watchdog() {
-    sudo tee /usr/local/sbin/imu-probe >/dev/null <<'EOF_IMUPROBE'
-#!/usr/bin/env python3
-# Exit 0 if an IMU sample arrives on the topic within the timeout, else 1.
-import sys, time
-import rclpy
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Imu
-
-topic   = sys.argv[1] if len(sys.argv) > 1 else '/imu/data'
-timeout = float(sys.argv[2]) if len(sys.argv) > 2 else 6.0
-
-rclpy.init(args=None)
-node = rclpy.create_node('imu_probe')
-seen = []
-# best effort: the IMU driver publishes with sensor data QoS
-node.create_subscription(Imu, topic, lambda _m: seen.append(1),
-                         qos_profile_sensor_data)
-
-deadline = time.monotonic() + timeout
-while rclpy.ok() and not seen and time.monotonic() < deadline:
-    rclpy.spin_once(node, timeout_sec=0.2)
-
-node.destroy_node()
-rclpy.shutdown()
-sys.exit(0 if seen else 1)
-EOF_IMUPROBE
+    render_template usr/local/sbin/imu-probe | sudo tee /usr/local/sbin/imu-probe >/dev/null
     sudo chmod +x /usr/local/sbin/imu-probe
 
-    sudo tee /usr/sbin/imu-watchdog >/dev/null <<'EOF_IMUWD'
-#!/bin/bash
-# Restart rover-bno055.service when the IMU topic goes quiet, and say so plainly when
-# software has run out of options. Overridable by env for testing.
-TOPIC=${IMU_TOPIC:-/imu/data}
-UNIT=${IMU_UNIT:-rover-bno055.service}
-PROBE=/usr/local/sbin/imu-probe
-SETTLE=${IMU_SETTLE:-45}
-WAIT=${IMU_WAIT:-6}
-# consecutive failed cycles before we stop blaming software
-ATTEMPTS=${IMU_ATTEMPTS:-5}
-STATE=${IMU_STATE:-/run/rover-imu-watchdog.fails}
-FLAG=${IMU_FLAG:-/run/rover-imu-unrecoverable}
-# the flag above is in /run, which is cleared by a reboot, and so is the journal's memory
-# of why: this file is the record that survives the power cycle the escalation asks for
-EVENTS=${IMU_EVENTS:-/var/log/rover-imu-events.log}
-
-note() {
-    printf '%s %s\n' "$(date -Is)" "$1" >> "$EVENTS" 2>/dev/null || return 0
-    # one line an event, but never let it grow without limit
-    if [ "$(wc -l < "$EVENTS" 2>/dev/null || echo 0)" -gt 400 ]; then
-        tail -n 200 "$EVENTS" > "$EVENTS.tmp" 2>/dev/null &&
-            mv "$EVENTS.tmp" "$EVENTS" 2>/dev/null
-    fi
-}
-
-# switched off in accessories.yaml: nothing to do
-/usr/local/sbin/rover-imu-active --no-wait >/dev/null 2>&1 || exit 0
-# 'activating' counts: with the sensor missing the unit never leaves its device wait,
-# and that is exactly when the bridge needs reporting
-case "$(systemctl is-active "$UNIT")" in
-    active|activating) ;;
-    *) exit 0 ;;
-esac
-
-# a bridge missing from the USB bus is conclusive whenever it happens, including a boot
-# with no IMU attached, where the unit never reaches active and so has no timestamp to
-# measure against: say so once, and no restart can help
-if ! lsusb | grep -qi '0403:6014'; then
-    if [ ! -e "$FLAG" ]; then
-        echo "imu-watchdog: FT232H 0403:6014 is not on the USB bus; the IMU bridge or its cable needs attention, a restart cannot fix this"
-        date -Is > "$FLAG"
-        note "UNRECOVERABLE: FT232H 0403:6014 not on the USB bus; bridge or cable needs attention"
-    fi
-    exit 0
-fi
-
-# past here the topic is judged, so do not judge a start that is still coming up
-since=$(systemctl show "$UNIT" -p ActiveEnterTimestampMonotonic --value)
-# seconds in bash arithmetic: mawk's %d saturates at 2^31 and silently disabled this check
-now=$(cut -d. -f1 /proc/uptime)
-[ -n "$since" ] && [ "$since" -gt 0 ] || exit 0
-[ $(( now - since / 1000000 )) -ge "$SETTLE" ] || exit 0
-
-export HOME=RUN_HOME_PLACEHOLDER
-# probe with the unit's own ROS env
-for kv in $(systemctl show "$UNIT" -p Environment --value); do
-    case "$kv" in ROS_*|RMW_*|CYCLONEDDS_*|ZENOH_*) export "$kv" ;; esac
-done
-source /opt/ros/ROS_DISTRO_PLACEHOLDER/setup.bash >/dev/null 2>&1
-source WORKSPACE_PLACEHOLDER/install/setup.bash   >/dev/null 2>&1
-
-for try in 1 2; do
-    if "$PROBE" "$TOPIC" "$WAIT"; then
-        if [ -e "$FLAG" ] || [ -e "$STATE" ]; then
-            note "recovered: $TOPIC publishing again after $(cat "$STATE" 2>/dev/null || echo 0) failed cycle(s)"
-        fi
-        rm -f "$STATE" "$FLAG"
-        exit 0
-    fi
-    [ "$try" = 1 ] && sleep 3
-done
-
-fails=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 ))
-echo "$fails" > "$STATE"
-
-echo "imu-watchdog: nothing on $TOPIC across two ${WAIT}s probes (failed cycle $fails); restarting $UNIT"
-systemctl restart "$UNIT"
-
-if [ "$fails" -ge "$ATTEMPTS" ] && [ ! -e "$FLAG" ]; then
-    echo "imu-watchdog: IMU still quiet after $fails recovery cycles; it needs its power removed (a USB re-enumeration cannot reset a latched sensor)"
-    date -Is > "$FLAG"
-    note "UNRECOVERABLE: still quiet after $fails recovery cycles; the sensor needs its power removed"
-fi
-exit 0
-EOF_IMUWD
-    sudo sed -i "s|RUN_HOME_PLACEHOLDER|$HOME|; s|ROS_DISTRO_PLACEHOLDER|$ROS_DISTRO|; s|WORKSPACE_PLACEHOLDER|$WORKSPACE_DIR|" \
-        /usr/sbin/imu-watchdog
+    render_template usr/sbin/imu-watchdog | sudo tee /usr/sbin/imu-watchdog >/dev/null
     sudo chmod +x /usr/sbin/imu-watchdog
 
-    sudo tee /etc/systemd/system/imu-watchdog.service >/dev/null <<'EOF_IMUWDSVC'
-[Unit]
-Description=Recover the BNO055 if the IMU has stopped publishing
-After=rover-bno055.service
+    render_template etc/systemd/system/imu-watchdog.service | sudo tee /etc/systemd/system/imu-watchdog.service >/dev/null
 
-[Service]
-Type=oneshot
-TimeoutStartSec=120
-ExecStart=/usr/sbin/imu-watchdog
-EOF_IMUWDSVC
-
-    sudo tee /etc/systemd/system/imu-watchdog.timer >/dev/null <<'EOF_IMUWDTMR'
-[Unit]
-Description=Periodically verify the IMU is publishing
-
-[Timer]
-OnBootSec=60
-OnUnitActiveSec=30
-AccuracySec=1
-Unit=imu-watchdog.service
-
-[Install]
-WantedBy=timers.target
-EOF_IMUWDTMR
+    render_template etc/systemd/system/imu-watchdog.timer | sudo tee /etc/systemd/system/imu-watchdog.timer >/dev/null
 }
 
 # ROS_DOMAIN_ID: the flag, else the one already in ~/.bashrc, else ask (empty = ROS default 0)
@@ -1546,46 +1223,14 @@ install_gps_driver() {
 }
 
 create_gps_service() {
+    # shellcheck disable=SC2034  # read by the template through render_template
     local accessories="$WORKSPACE_DIR/install/roverrobotics_driver/share/roverrobotics_driver/config/accessories.yaml"
 
     # ExecCondition: exit 0 runs the GPS, 1 skips the service without a failure or a restart
-    sudo tee /usr/local/sbin/rover-gps-active >/dev/null <<EOF_GPSACTIVE
-#!/usr/bin/env python3
-# Exit 0 if ublox_gps_node is set active in the installed accessories.yaml, else 1.
-import sys
-import time
-import yaml
-try:
-    with open('$accessories') as f:
-        cfg = yaml.safe_load(f) or {}
-except OSError:
-    sys.exit(1)
-gps = (cfg.get('ublox_gps_node') or {}).get('ros__parameters') or {}
-if gps.get('active', False) is True:
-    sys.exit(0)
-print('rover-ublox: GPS is off (active: false under ublox_gps_node in accessories.yaml)')
-# systemd 249 (Jammy) has no restart backoff, so without this pause a switched-off
-# receiver is skipped and retried every 3 s forever
-time.sleep(30)
-sys.exit(1)
-EOF_GPSACTIVE
+    render_template usr/local/sbin/rover-gps-active | sudo tee /usr/local/sbin/rover-gps-active >/dev/null
     sudo chmod +x /usr/local/sbin/rover-gps-active
 
-    sudo tee /usr/local/sbin/reset_ublox_usb.sh >/dev/null <<'EOF_GPSRESET'
-#!/bin/bash
-# Power-cycle the u-blox receiver over USB before the driver starts, so a wedged
-# receiver gets a clean start. Always exits 0: no receiver must not stop the service.
-for dev in /sys/bus/usb/devices/*; do
-  [ "$(cat "$dev/idVendor" 2>/dev/null)" = "1546" ] || continue
-  if [ -w "$dev/authorized" ]; then
-    echo 0 > "$dev/authorized"
-    sleep 1
-    echo 1 > "$dev/authorized"
-    echo "reset_ublox_usb: power-cycled $(basename "$dev")"
-  fi
-done
-exit 0
-EOF_GPSRESET
+    render_template usr/local/sbin/reset_ublox_usb.sh | sudo tee /usr/local/sbin/reset_ublox_usb.sh >/dev/null
     sudo chmod +x /usr/local/sbin/reset_ublox_usb.sh
 
     echo "$USER ALL=(root) NOPASSWD: /usr/local/sbin/reset_ublox_usb.sh" \
@@ -1597,42 +1242,11 @@ EOF_GPSRESET
         print_yellow "  the service will not be able to reset the GPS over USB."
     fi
 
-    sudo tee /etc/systemd/system/rover-ublox.service >/dev/null <<EOF_GPSSVC
-[Unit]
-Description=u-blox GPS ROS 2 node
-Wants=network-online.target
-After=network-online.target
-# never give up: a GPS can be unplugged for hours and plugged back in
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-User=$USER
-Environment=HOME=$HOME
-WorkingDirectory=$HOME
-ExecCondition=/usr/local/sbin/rover-gps-active
-ExecStartPre=-/usr/bin/sudo -n /usr/local/sbin/reset_ublox_usb.sh
-# the receiver may enumerate late at boot or after the reset
-ExecStartPre=/bin/bash -c 'for i in \$(seq 30); do [ -e /dev/ublox-gps ] && exit 0; sleep 1; done; echo "rover-ublox: /dev/ublox-gps not found"; exit 1'
-ExecStart=/bin/bash -c 'source /opt/ros/$ROS_DISTRO/setup.bash && source $WORKSPACE_DIR/install/setup.bash && exec ros2 launch roverrobotics_driver gps.launch.py'
-Restart=always
-# a missing receiver backs off through the 30 s device wait below, not through
-# RestartSteps/RestartMaxDelaySec, which systemd 249 on Jammy ignores
-RestartSec=3
-KillMode=mixed
-KillSignal=SIGINT
-TimeoutStopSec=15
-
-[Install]
-WantedBy=multi-user.target
-EOF_GPSSVC
+    render_template etc/systemd/system/rover-ublox.service | sudo tee /etc/systemd/system/rover-ublox.service >/dev/null
     add_ros_env /etc/systemd/system/rover-ublox.service
 
     # start the GPS as soon as the receiver is plugged in
-    sudo tee /etc/udev/rules.d/56-rover-ublox.rules >/dev/null <<'EOF_GPSUDEV'
-# Start rover-ublox.service when the u-blox receiver appears (installed by setup_rover.sh --with-gps)
-ACTION=="add", SUBSYSTEM=="tty", ATTRS{idVendor}=="1546", ATTRS{idProduct}=="01a9", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rover-ublox.service"
-EOF_GPSUDEV
+    render_template etc/udev/rules.d/56-rover-ublox.rules | sudo tee /etc/udev/rules.d/56-rover-ublox.rules >/dev/null
     sudo udevadm control --reload-rules >/dev/null 2>&1
 
     create_gps_watchdog
@@ -1644,93 +1258,15 @@ EOF_GPSUDEV
 
 # The driver can stay up while publishing nothing, which systemd cannot see; judge /fix.
 create_gps_watchdog() {
-    sudo tee /usr/local/sbin/gps-probe >/dev/null <<'EOF_GPSPROBE'
-#!/usr/bin/env python3
-# Exit 0 if a message arrives on the topic within the timeout, else 1. Any fix status
-# counts: no satellite fix is not a fault a restart can cure.
-import sys, time
-import rclpy
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import NavSatFix
-
-topic   = sys.argv[1] if len(sys.argv) > 1 else '/fix'
-timeout = float(sys.argv[2]) if len(sys.argv) > 2 else 8.0
-
-rclpy.init(args=None)
-node = rclpy.create_node('gps_probe')
-seen = []
-node.create_subscription(NavSatFix, topic, lambda _m: seen.append(1), qos_profile_sensor_data)
-
-deadline = time.monotonic() + timeout
-while rclpy.ok() and not seen and time.monotonic() < deadline:
-    rclpy.spin_once(node, timeout_sec=0.2)
-
-node.destroy_node()
-rclpy.shutdown()
-sys.exit(0 if seen else 1)
-EOF_GPSPROBE
+    render_template usr/local/sbin/gps-probe | sudo tee /usr/local/sbin/gps-probe >/dev/null
     sudo chmod +x /usr/local/sbin/gps-probe
 
-    sudo tee /usr/sbin/gps-watchdog >/dev/null <<'EOF_GPSWD'
-#!/bin/bash
-# Restart rover-ublox.service when the GPS driver runs but /fix has gone silent.
-TOPIC=/fix
-UNIT=rover-ublox.service
-PROBE=/usr/local/sbin/gps-probe
-SETTLE=20
-WAIT=8
-
-# GPS switched off, stopped on purpose, or still starting: nothing to do
-systemctl is-active --quiet "$UNIT" || exit 0
-since=$(systemctl show "$UNIT" -p ActiveEnterTimestampMonotonic --value)
-# seconds in bash arithmetic: mawk's %d saturates at 2^31 and silently disabled this check
-now=$(cut -d. -f1 /proc/uptime)
-[ -n "$since" ] && [ "$since" -gt 0 ] || exit 0
-[ $(( now - since / 1000000 )) -ge "$SETTLE" ] || exit 0
-
-export HOME=RUN_HOME_PLACEHOLDER
-# probe with the unit's own ROS env
-for kv in $(systemctl show "$UNIT" -p Environment --value); do
-    case "$kv" in ROS_*|RMW_*|CYCLONEDDS_*|ZENOH_*) export "$kv" ;; esac
-done
-source /opt/ros/ROS_DISTRO_PLACEHOLDER/setup.bash >/dev/null 2>&1
-source WORKSPACE_PLACEHOLDER/install/setup.bash   >/dev/null 2>&1
-
-"$PROBE" "$TOPIC" "$WAIT" && exit 0
-sleep 3
-"$PROBE" "$TOPIC" "$WAIT" && exit 0
-
-echo "gps-watchdog: no message on $TOPIC across two ${WAIT}s probes; restarting $UNIT"
-systemctl restart "$UNIT"
-EOF_GPSWD
-    sudo sed -i "s|RUN_HOME_PLACEHOLDER|$HOME|; s|ROS_DISTRO_PLACEHOLDER|$ROS_DISTRO|; s|WORKSPACE_PLACEHOLDER|$WORKSPACE_DIR|" \
-        /usr/sbin/gps-watchdog
+    render_template usr/sbin/gps-watchdog | sudo tee /usr/sbin/gps-watchdog >/dev/null
     sudo chmod +x /usr/sbin/gps-watchdog
 
-    sudo tee /etc/systemd/system/gps-watchdog.service >/dev/null <<'EOF_GPSWDSVC'
-[Unit]
-Description=Restart rover-ublox.service if the GPS has stopped publishing
-After=rover-ublox.service
+    render_template etc/systemd/system/gps-watchdog.service | sudo tee /etc/systemd/system/gps-watchdog.service >/dev/null
 
-[Service]
-Type=oneshot
-TimeoutStartSec=120
-ExecStart=/usr/sbin/gps-watchdog
-EOF_GPSWDSVC
-
-    sudo tee /etc/systemd/system/gps-watchdog.timer >/dev/null <<'EOF_GPSWDTMR'
-[Unit]
-Description=Periodically verify the GPS is publishing
-
-[Timer]
-OnBootSec=60
-OnUnitActiveSec=30
-AccuracySec=1
-Unit=gps-watchdog.service
-
-[Install]
-WantedBy=timers.target
-EOF_GPSWDTMR
+    render_template etc/systemd/system/gps-watchdog.timer | sudo tee /etc/systemd/system/gps-watchdog.timer >/dev/null
 }
 
 CYCLONE_XML=/etc/cyclonedds/rover.xml
@@ -1779,21 +1315,7 @@ write_cyclone_config() {
     } | sudo tee "$CYCLONE_XML" >/dev/null
 
     # Linux leaves multicast off on loopback; Cyclone discovery on lo needs it, at every boot
-    sudo tee /etc/systemd/system/lo-multicast.service >/dev/null <<'EOF_LOMC'
-[Unit]
-Description=Enable multicast on loopback for ROS 2 (Cyclone DDS)
-DefaultDependencies=no
-Before=network-pre.target roverrobotics.service rover-realsense.service rover-ublox.service
-Wants=network-pre.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/sbin/ip link set lo multicast on
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF_LOMC
+    render_template etc/systemd/system/lo-multicast.service | sudo tee /etc/systemd/system/lo-multicast.service >/dev/null
     sudo systemctl daemon-reload
     sudo systemctl enable --now lo-multicast.service >/dev/null 2>&1
 }
@@ -1906,34 +1428,10 @@ write_zenoh_config() {
 # rmw_zenohd has no RPATH and finds its own share directory through the ament index,
 # so it has to start from a shell that sourced the ROS setup, like the driver wrapper
 create_zenohd_service() {
-    cat << EOF_ZENOHD | sudo tee /usr/sbin/rover-zenohd >/dev/null
-#!/bin/bash
-source /opt/ros/$ROS_DISTRO/setup.bash
-export ZENOH_ROUTER_CONFIG_URI=$ZENOH_ROUTER_JSON
-exec ros2 run rmw_zenoh_cpp rmw_zenohd
-EOF_ZENOHD
+    render_template usr/sbin/rover-zenohd | sudo tee /usr/sbin/rover-zenohd >/dev/null
     sudo chmod +x /usr/sbin/rover-zenohd
 
-    cat << EOF_ZENOHDSVC | sudo tee /etc/systemd/system/rover-zenohd.service >/dev/null
-[Unit]
-Description=Zenoh router for ROS 2 on this computer
-# every ROS node needs it to discover the others, so it comes up first
-Before=roverrobotics.service rover-realsense.service rover-ublox.service rover-bno055.service
-After=local-fs.target
-# no burst cap; RestartSec below is the backoff
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-User=$USER
-Environment=HOME=$HOME
-ExecStart=/bin/bash /usr/sbin/rover-zenohd
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF_ZENOHDSVC
+    render_template etc/systemd/system/rover-zenohd.service | sudo tee /etc/systemd/system/rover-zenohd.service >/dev/null
     sudo systemctl daemon-reload
     sudo systemctl enable --now rover-zenohd.service >/dev/null 2>&1
 }
@@ -2154,58 +1652,16 @@ restore_stock_configs() {
 
 # Define the install service functions
 create_startup_script() {
+    # shellcheck disable=SC2034  # read by the template through render_template
     local robot_type=$1
     # absolute paths: systemd does not expand ~ or read .bashrc
-    cat << EOF2 | sudo tee /usr/sbin/roverrobotics
-#!/bin/bash
-# Both 'source' steps must run in the same shell as ros2 launch.
-
-ROS_SETUP=/opt/ros/$ROS_DISTRO/setup.bash
-WS_SETUP=$WORKSPACE_DIR/install/setup.bash
-
-for f in "\$ROS_SETUP" "\$WS_SETUP"; do
-  if [ ! -f "\$f" ]; then
-    echo "roverrobotics: \$f not found, workspace not built?" >&2
-    exit 1
-  fi
-done
-
-source "\$ROS_SETUP"
-source "\$WS_SETUP"
-
-# exec so systemd supervises ros2 launch, not a wrapper shell
-exec ros2 launch roverrobotics_driver ${robot_type}_teleop.launch.py
-EOF2
+    render_template usr/sbin/roverrobotics | sudo tee /usr/sbin/roverrobotics
 
     sudo chmod +x /usr/sbin/roverrobotics
 }
 
 create_startup_service() {
-    cat << EOF3 | sudo tee /etc/systemd/system/roverrobotics.service
-[Unit]
-Description=Rover Robotics $device_type driver
-# ordered after can.service: the driver cannot open the bus before it exists
-After=can.service network.target
-Wants=can.service
-# no burst cap; RestartSec below is the backoff
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-User=$USER
-Environment=HOME=$HOME
-ExecStart=/bin/bash /usr/sbin/roverrobotics
-# always, not on-failure: a clean exit has still stopped driving the robot
-Restart=always
-RestartSec=5
-# SIGINT to ros2 launch only, so it stops the driver in order and the driver brakes the motors on exit
-KillMode=mixed
-KillSignal=SIGINT
-TimeoutStopSec=15
-
-[Install]
-WantedBy=multi-user.target
-EOF3
+    render_template etc/systemd/system/roverrobotics.service | sudo tee /etc/systemd/system/roverrobotics.service
 
     local unit=/etc/systemd/system/roverrobotics.service
     add_ros_env "$unit"
@@ -2230,10 +1686,7 @@ EOF3
 
 create_can_service() {
     # udev rule first: stable name by USB VID:PID
-    sudo tee /etc/udev/rules.d/99-can-usb.rules >/dev/null <<EOF_CANUDEV
-# Give the USB-CAN adapter a stable name. 1d50:606f = gs_usb (CANable etc).
-SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="$CAN_VID", ATTRS{idProduct}=="$CAN_PID", NAME="$CAN_IFACE"
-EOF_CANUDEV
+    render_template etc/udev/rules.d/99-can-usb.rules | sudo tee /etc/udev/rules.d/99-can-usb.rules >/dev/null
     sudo udevadm control --reload-rules >/dev/null 2>&1
 
     # gs_usb: only Jetson needs anything here. Mainline kernels (x86, Pi) ship
@@ -2241,10 +1694,7 @@ EOF_CANUDEV
     if [ "$IS_TEGRA" = true ]; then
         if modinfo gs_usb >/dev/null 2>&1; then
             # not always autoloaded on L4T, so pin it at boot
-            sudo tee /etc/modules-load.d/gs_usb.conf >/dev/null <<'EOF_GSUSB'
-#gs_usb module
-gs_usb
-EOF_GSUSB
+            render_template etc/modules-load.d/gs_usb.conf | sudo tee /etc/modules-load.d/gs_usb.conf >/dev/null
             sudo modprobe gs_usb 2>/dev/null
             CAN_MODULE_OK=true
         else
@@ -2270,449 +1720,28 @@ EOF_GSUSB
         fi
     done
 
-    cat << EOF4 | sudo tee /usr/sbin/enablecan
-#!/bin/bash
-# Bring up the rover's USB-CAN adapter.
-# IFACE is the udev name from 99-can-usb.rules, not a kernel canN name.
-IFACE=$CAN_IFACE
-BITRATE=$CAN_BITRATE
-DBITRATE=$CAN_DBITRATE
-VID=$CAN_VID
-PID=$CAN_PID
-reset_done=0
-
-# root under systemd, sudo when run by hand; unconditional sudo hangs on a
-# shell with no tty
-if [ "\$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
-
-# Already up and receiving: leave it alone. A USB reset of an adapter that is running
-# can wedge it until it is physically replugged.
-state=\$(ip -brief link show "\$IFACE" 2>/dev/null | awk '{print \$2}')
-cstate=\$(ip -details link show "\$IFACE" 2>/dev/null | grep -o 'can state [A-Z-]*' | awk '{print \$3}')
-if [ "\$state" = "UP" ] && [ "\$cstate" != "BUS-OFF" ] && timeout 2 candump -n 1 "\$IFACE" >/dev/null 2>&1; then
-  echo "enablecan: \$IFACE is already up and receiving; adapter left as it is"
-  exit 0
-fi
-
-# USB-level reset: gs_usb will not re-open after 'ip link set down' without
-# one. Match VID:PID, not the product string ("USB2CAN V3.3" varies).
-for devdir in /sys/bus/usb/devices/*; do
-  [ -r "\$devdir/idVendor" ] && [ -r "\$devdir/idProduct" ] || continue
-  [ "\$(cat "\$devdir/idVendor")" = "\$VID" ] || continue
-  [ "\$(cat "\$devdir/idProduct")" = "\$PID" ] || continue
-  [ -w "\$devdir/authorized" ] || continue
-  echo "enablecan: resetting USB adapter at \$(basename "\$devdir") (\$VID:\$PID)"
-  echo 0 > "\$devdir/authorized"
-  sleep 2
-  echo 1 > "\$devdir/authorized"
-  reset_done=1
-done
-
-if [ "\$reset_done" -eq 0 ]; then
-  echo "enablecan: no \$VID:\$PID adapter found on the USB bus to reset" >&2
-fi
-
-# settle first, then poll: an immediate 'ip link show' can match the dying
-# netdev, which then disappears before 'ip link set up'
-sleep 3
-
-for _ in \$(seq 20); do
-  ip link show "\$IFACE" >/dev/null 2>&1 && break
-  sleep 0.5
-done
-
-if ! ip link show "\$IFACE" >/dev/null 2>&1; then
-  echo "enablecan: \$IFACE did not appear within 10s." >&2
-  echo "           Either the USB-CAN adapter is not connected, or" >&2
-  echo "           /etc/udev/rules.d/99-can-usb.rules is missing." >&2
-  echo "           Present CAN interfaces: \$(ip -brief link show type can 2>/dev/null | awk '{print \$1}' | tr '\n' ' ')" >&2
-  echo "           Diagnose with: sudo can-selftest" >&2
-  exit 1
-fi
-
-# an unwired mttcan comes up UP and ERROR-ACTIVE but carries no data
-drv=\$(basename "\$(readlink -f "/sys/class/net/\$IFACE/device/driver" 2>/dev/null)" 2>/dev/null)
-if [ "\$drv" = "mttcan" ]; then
-  echo "enablecan: WARNING: \$IFACE is an onboard mttcan controller, not the USB" >&2
-  echo "           adapter. Unless something is wired to it this bus will be" >&2
-  echo "           silent. Check /etc/udev/rules.d/99-can-usb.rules." >&2
-elif [ -n "\$drv" ] && [ "\$drv" != "gs_usb" ]; then
-  echo "enablecan: note: \$IFACE is driven by '\$drv', not gs_usb."
-fi
-
-# gs_usb supports neither CAN-FD nor berr-reporting, and 'ip' rejects the
-# whole command if any one option is unsupported. Degrade a step at a time.
-configure_and_up() {
-  # bitrate cannot be changed while the interface is up
-  \$SUDO ip link set down "\$IFACE" 2>/dev/null
-
-  local mode
-  if \$SUDO ip link set "\$IFACE" type can bitrate "\$BITRATE" sjw 2 \\
-          dbitrate "\$DBITRATE" dsjw 15 berr-reporting on fd on 2>/dev/null; then
-    mode="CAN-FD (\$BITRATE/\$DBITRATE)"
-  elif \$SUDO ip link set "\$IFACE" type can bitrate "\$BITRATE" sjw 2 berr-reporting on 2>/dev/null; then
-    mode="classic CAN (\$BITRATE) with berr-reporting"
-  elif \$SUDO ip link set "\$IFACE" type can bitrate "\$BITRATE" sjw 2 2>/dev/null; then
-    mode="classic CAN (\$BITRATE), no FD or berr-reporting"
-  else
-    return 1
-  fi
-
-  \$SUDO ip link set up "\$IFACE" 2>/dev/null || return 1
-  echo "enablecan: \$IFACE configured as \$mode"
-  return 0
-}
-
-# retry as a unit; piecemeal retries hide the race above
-ok=0
-for attempt in 1 2 3; do
-  if configure_and_up; then ok=1; break; fi
-  echo "enablecan: attempt \$attempt to configure \$IFACE failed; retrying in 2s" >&2
-  sleep 2
-done
-
-if [ "\$ok" -ne 1 ]; then
-  echo "enablecan: failed to configure and bring up \$IFACE after 3 attempts" >&2
-  exit 1
-fi
-
-# verify, so Restart=on-failure can fire. Checks the LINK only; a bus with
-# no other node powered still comes UP and sits in ERROR-PASSIVE. When the
-# link is up but carries nothing, 'can-selftest' says whether the adapter or
-# the rover is at fault.
-for _ in \$(seq 10); do
-  if [ "\$(ip -brief link show "\$IFACE" 2>/dev/null | awk '{print \$2}')" = "UP" ]; then
-    echo "enablecan: \$IFACE is UP (if no traffic follows, run: sudo can-selftest)"
-    exit 0
-  fi
-  sleep 0.5
-done
-echo "enablecan: \$IFACE did not come UP" >&2
-exit 1
-EOF4
+    render_template usr/sbin/enablecan | sudo tee /usr/sbin/enablecan
 
     sudo chmod +x /usr/sbin/enablecan
 
-    cat << EOF5 | sudo tee /etc/systemd/system/can.service
-[Unit]
-Description=Bring up CAN interface
-After=network.target
-Wants=network.target
-# no burst cap, so an adapter plugged in later is still picked up
-StartLimitIntervalSec=0
-
-[Service]
-Type=oneshot
-ExecStart=/usr/sbin/enablecan
-RemainAfterExit=true
-TimeoutStartSec=45
-Restart=on-failure
-# without this systemd retries every ~100ms and storms the journal
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-EOF5
+    render_template etc/systemd/system/can.service | sudo tee /etc/systemd/system/can.service
 
     # can.service is Type=oneshot + RemainAfterExit, so systemd reports it
     # active forever once the link is up and Restart= can never fire again.
     # An adapter knocked loose mid-mission would go unnoticed; poll instead.
-    cat << EOF6 | sudo tee /usr/sbin/can-watchdog
-#!/bin/bash
-# Run from can-watchdog.timer every 10s.
-IFACE=$CAN_IFACE
-
-state=\$(ip -brief link show "\$IFACE" 2>/dev/null | awk '{print \$2}')
-# a bus-off interface still reports UP, and gs_usb cannot restart itself from it (no restart-ms)
-cstate=\$(ip -details link show "\$IFACE" 2>/dev/null | grep -o 'can state [A-Z-]*' | awk '{print \$3}')
-[ "\$state" = "UP" ] && [ "\$cstate" != "BUS-OFF" ] && exit 0
-[ "\$cstate" = "BUS-OFF" ] && state="UP but BUS-OFF"
-
-# say whether the adapter is even plugged in
-if lsusb 2>/dev/null | grep -qi "$CAN_VID:$CAN_PID"; then
-    detail="adapter present on USB"
-else
-    detail="adapter NOT present on USB, check the cable"
-fi
-
-echo "can-watchdog: \$IFACE is \${state:-missing} (\$detail); restarting can.service"
-echo "can-watchdog: if this repeats, run: sudo can-selftest"
-systemctl restart can.service
-EOF6
+    render_template usr/sbin/can-watchdog | sudo tee /usr/sbin/can-watchdog
 
     sudo chmod +x /usr/sbin/can-watchdog
 
-    cat << EOF7 | sudo tee /etc/systemd/system/can-watchdog.service
-[Unit]
-Description=Restart can.service if the CAN link has dropped
-After=can.service
-# not Requires=: this must still run when can.service is failed
+    render_template etc/systemd/system/can-watchdog.service | sudo tee /etc/systemd/system/can-watchdog.service
 
-[Service]
-Type=oneshot
-ExecStart=/usr/sbin/can-watchdog
-EOF7
-
-    cat << EOF8 | sudo tee /etc/systemd/system/can-watchdog.timer
-[Unit]
-Description=Periodically verify the CAN link is up
-
-[Timer]
-# let can.service try first at boot
-OnBootSec=60
-OnUnitActiveSec=10
-AccuracySec=5
-Unit=can-watchdog.service
-
-[Install]
-WantedBy=timers.target
-EOF8
+    render_template etc/systemd/system/can-watchdog.timer | sudo tee /etc/systemd/system/can-watchdog.timer
 
     # A wedged adapter and a powered-down rover look identical from outside:
     # interface UP, ERROR-ACTIVE, zero traffic, driver saying "Did not receive
     # any data from the robot". Loopback mode needs no bus partner, so it tells
     # the two apart.
-    cat << EOF9 | sudo tee /usr/sbin/can-selftest
-#!/bin/bash
-# Three stages: is the adapter alive, is anything on the bus, is the bitrate right?
-# Usage: sudo can-selftest
-IFACE=$CAN_IFACE
-BITRATE=$CAN_BITRATE
-VID=$CAN_VID
-PID=$CAN_PID
-LOG=/tmp/can-selftest-\$(date +%Y%m%d-%H%M%S).log
-
-if [ "\$(id -u)" -ne 0 ]; then echo "run me with sudo" >&2; exit 2; fi
-
-# Everything below is captured to \$LOG so it can be sent on as one file.
-dump_context() {
-  echo "##### robot"
-  echo "captured:  \$(date -Is)"
-  echo "log file:  \$LOG"
-  echo "host:      \$(hostname)"
-  echo "kernel:    \$(uname -r)"
-  echo "l4t:       \$(head -1 /etc/nv_tegra_release 2>/dev/null)"
-  echo "model:     \$(cat /proc/device-tree/model 2>/dev/null | tr -d '\\0')"
-  echo "uptime:    \$(uptime -p 2>/dev/null)"
-  # read the config from the running driver; guessing the wrong file misleads a diagnosis
-  CFG=\$(ps -eo args 2>/dev/null | grep -F 'roverrobotics_driver/roverrobotics_driver' | grep -v grep \
-         | sed -n 's/.*--params-file \\([^ ]*\\).*/\\1/p' | head -1)
-  if [ -n "\$CFG" ]; then
-    echo "config:    \$CFG (from the running driver)"
-    grep -nE 'robot_type|comm_type|device_port|serial_number' "\$CFG"
-  else
-    echo "config:    driver not running, so which config is loaded cannot be determined"
-  fi
-  echo
-  echo "##### gs_usb module"
-  modinfo gs_usb 2>&1 | head -4
-  MODPATH=\$(modinfo -n gs_usb 2>/dev/null)
-  if [ -n "\$MODPATH" ]; then
-    dpkg -S "\$MODPATH" 2>/dev/null || echo "owner:     no package owns it, so a kernel upgrade will remove it"
-  fi
-  echo
-  echo "##### usb and interface naming"
-  lsusb | grep -i "\$VID:\$PID" || echo "NO \$VID:\$PID ON USB"
-  echo "rovercan driver: \$(basename \$(readlink -f /sys/class/net/\$IFACE/device/driver 2>/dev/null) 2>/dev/null)"
-  for i in /sys/class/net/can* /sys/class/net/\$IFACE; do
-    [ -e "\$i" ] && echo "  \$(basename \$i) -> \$(basename \$(readlink -f \$i/device/driver 2>/dev/null) 2>/dev/null)"
-  done
-  echo
-  echo "##### link, sample 1"
-  CS1=\$(mktemp); CS2=\$(mktemp)
-  ip -details -statistics link show "\$IFACE" 2>&1 | tee "\$CS1"
-  echo
-  echo "##### link, sample 2 (6 s later) - only a CHANGE here is a live fault"
-  sleep 6
-  ip -details -statistics link show "\$IFACE" 2>&1 | tee "\$CS2"
-  echo
-  echo "##### what moved between the two samples"
-  diff "\$CS1" "\$CS2" || true
-  rm -f "\$CS1" "\$CS2"
-  echo
-  echo "##### 3 s of bus traffic, driver still running"
-  TALLY=\$(timeout 3 candump "\$IFACE" 2>/dev/null | awk '{print \$2}' | sort | uniq -c | sort -rn)
-  echo "\${TALLY:-no frames}"
-  echo
-  echo "##### services"
-  systemctl is-active roverrobotics.service can.service can-watchdog.timer 2>&1
-  systemctl show -p NRestarts roverrobotics.service can.service 2>&1
-  echo "can-watchdog interventions this boot: \$(journalctl -u can-watchdog -b --no-pager 2>/dev/null | grep -c restarting)"
-  echo "ENOBUFS this boot: \$(journalctl -b --no-pager 2>/dev/null | grep -c ENOBUFS)"
-  journalctl --list-boots 2>/dev/null | tail -5
-  echo
-  echo "##### dmesg, usb and can only"
-  dmesg -T 2>/dev/null | grep -iE 'gs_usb|mttcan|rovercan|usb disconnect|EPIPE|can[0-9]' | tail -30 || echo "none"
-  echo
-  echo "##### driver journal, this boot"
-  journalctl -u roverrobotics.service -b --no-pager 2>/dev/null | tail -30
-  echo
-  echo "##### can.service and can-watchdog journal, this boot"
-  journalctl -u can.service -u can-watchdog -b --no-pager 2>/dev/null | tail -25
-  echo
-}
-
-main() {
-
-# captured first, so the log is complete even if a check below bails out early
-dump_context
-
-if ! lsusb 2>/dev/null | grep -qi "\$VID:\$PID"; then
-  echo "RESULT: no \$VID:\$PID adapter on the USB bus."
-  echo "        The module is unplugged, or the cable/port is dead."
-  exit 1
-fi
-
-if ! ip link show "\$IFACE" >/dev/null 2>&1; then
-  echo "RESULT: adapter is on USB but there is no '\$IFACE' interface."
-  echo "        The udev rename did not run. Check /etc/udev/rules.d/99-can-usb.rules,"
-  echo "        then unplug and replug the adapter."
-  exit 1
-fi
-
-# Remember what to put back.
-DRIVER_WAS=\$(systemctl is-active roverrobotics.service 2>/dev/null)
-restore() {
-  ip link set "\$IFACE" down 2>/dev/null
-  # clear both test modes; leaving listen-only set would stop the robot driving
-  ip link set "\$IFACE" type can bitrate "\$BITRATE" loopback off listen-only off 2>/dev/null ||
-    ip link set "\$IFACE" type can bitrate "\$BITRATE" loopback off 2>/dev/null
-  systemctl restart can.service >/dev/null 2>&1
-  [ "\$DRIVER_WAS" = "active" ] && systemctl start roverrobotics.service >/dev/null 2>&1
-  if ip -details link show "\$IFACE" 2>/dev/null | grep -qiE "listen-only|loopback"; then
-    echo "WARNING: \$IFACE is still in listen-only or loopback mode; the robot will not drive." >&2
-    echo "         Run: sudo systemctl restart can.service" >&2
-  fi
-}
-trap restore EXIT
-
-[ "\$DRIVER_WAS" = "active" ] && systemctl stop roverrobotics.service >/dev/null 2>&1
-sleep 1
-
-echo "##### stage results"
-echo "Testing \$IFACE in loopback (no bus partner needed)..."
-ip link set "\$IFACE" down 2>/dev/null
-if ! ip link set "\$IFACE" type can bitrate "\$BITRATE" loopback on 2>/dev/null; then
-  echo "RESULT: could not put \$IFACE into loopback mode."
-  exit 1
-fi
-if ! ip link set "\$IFACE" up 2>/dev/null; then
-  echo "RESULT: \$IFACE would not come up even in loopback."
-  echo "        The adapter is not responding. Unplug and replug the USB-CAN module."
-  exit 1
-fi
-sleep 1
-
-OUT=\$(mktemp)
-timeout 5 candump -n 2 "\$IFACE" > "\$OUT" 2>/dev/null &
-DPID=\$!
-sleep 1
-for i in 1 2 3; do cansend "\$IFACE" 123#DEADBEEF 2>/dev/null; sleep 0.3; done
-wait \$DPID 2>/dev/null
-GOT=\$(wc -l < "\$OUT" 2>/dev/null)
-rm -f "\$OUT"
-
-echo
-if [ "\${GOT:-0}" -le 0 ]; then
-  echo "RESULT: ADAPTER IS WEDGED. It cannot even receive its own frames."
-  echo "        This is the adapter, not the rover and not the wiring."
-  echo "        Unplug the USB-CAN module and plug it back in, then:"
-  echo "          sudo systemctl restart can.service"
-  echo
-  echo "        Some boards (notably canable.io CANable) wedge after a warm"
-  echo "        reboot and are not recoverable in software: not by usbreset,"
-  echo "        driver rebind, module reload, nor by cutting port power."
-  echo "        Only a physical replug clears it."
-  exit 1
-fi
-echo "STAGE 1: adapter is HEALTHY (looped back \$GOT frame(s))."
-echo
-
-# listen-only never transmits and never ACKs, so it cannot disturb a live bus
-echo "STAGE 2: listening for rover traffic at \$BITRATE (passive)..."
-ip link set "\$IFACE" down 2>/dev/null
-if ! ip link set "\$IFACE" type can bitrate "\$BITRATE" loopback off listen-only on 2>/dev/null; then
-  ip link set "\$IFACE" type can bitrate "\$BITRATE" loopback off 2>/dev/null
-  echo "         (listen-only unsupported here; listening in normal mode, which ACKs)"
-fi
-if ! ip link set "\$IFACE" up 2>/dev/null; then
-  echo "RESULT: \$IFACE would not come up for the bus check."
-  exit 1
-fi
-sleep 1
-
-BUS=\$(mktemp)
-timeout 2 candump -n 400 "\$IFACE" > "\$BUS" 2>/dev/null
-NF=\$(wc -l < "\$BUS" 2>/dev/null)
-
-if [ "\${NF:-0}" -gt 0 ]; then
-  SEEN=""; MISSING=""
-  for n in 1 2 3 4; do
-    if grep -qi "0000090\$n" "\$BUS"; then SEEN="\$SEEN \$n"; else MISSING="\$MISSING \$n"; fi
-  done
-  IDS=\$(awk '{print \$2}' "\$BUS" | sort -u | tr '\n' ' ')
-  rm -f "\$BUS"
-  echo "         \$NF frame(s) captured. IDs seen: \$IDS"
-  echo
-  if [ -z "\$MISSING" ]; then
-    echo "RESULT: CAN IS HEALTHY. Adapter, wiring, bitrate and all four VESCs are live."
-    echo "        Status 1 is arriving from VESC 1 2 3 4, so look past CAN:"
-    echo "          journalctl -u roverrobotics.service -b | tail -40"
-    echo "          systemctl show -p NRestarts roverrobotics.service"
-    exit 0
-  fi
-  echo "RESULT: BUS IS LIVE BUT VESC\$MISSING SILENT (status 1 seen from\$SEEN)."
-  echo "        Adapter and bitrate are fine, so check those controllers:"
-  echo "          power and CAN lead to each silent VESC"
-  echo "          its CAN ID in VESC Tool: 1=front-left 2=front-right 3=back-left 4=back-right"
-  echo "          status 1 enabled on it; the driver tracks freshness on status 1 only"
-  echo "        One loose lead mid-chain can silence the whole bus, so if several"
-  echo "        are missing suspect a connector before the controllers."
-  exit 1
-fi
-rm -f "\$BUS"
-echo "         nothing at \$BITRATE."
-echo
-
-echo "STAGE 3: sweeping bitrates (passive, listen-only)..."
-FOUND=""
-for B in 125000 250000 500000 800000 1000000; do
-  ip link set "\$IFACE" down 2>/dev/null
-  ip link set "\$IFACE" type can bitrate "\$B" listen-only on 2>/dev/null || continue
-  ip link set "\$IFACE" up 2>/dev/null || continue
-  C=\$(timeout 2 candump -n 50 "\$IFACE" 2>/dev/null | wc -l)
-  printf "         %-8s %s frame(s)\n" "\$B" "\$C"
-  [ "\${C:-0}" -gt 0 ] && FOUND="\$B"
-done
-echo
-if [ -n "\$FOUND" ] && [ "\$FOUND" != "\$BITRATE" ]; then
-  echo "RESULT: BITRATE MISMATCH. The rover is talking at \$FOUND, this box expects \$BITRATE."
-  echo "        Four VESCs agree on \$FOUND and this computer is the only node that"
-  echo "        does not, so suspect this box first: set BITRATE=\$FOUND in"
-  echo "        /usr/sbin/enablecan, then: sudo systemctl restart can.service"
-  echo "        Only change the VESCs if \$BITRATE is genuinely the intended value,"
-  echo "        in which case set all four in VESC Tool (classic CAN, not FD)."
-  exit 1
-fi
-echo "RESULT: ADAPTER IS FINE BUT NOTHING IS TRANSMITTING, at any common bitrate."
-echo "        Not the adapter and not the bitrate. Check, in this order:"
-echo "          1. rover powered on and e-stop released"
-echo "          2. CAN cable adapter-to-rover, seated at both ends"
-echo "          3. 120 ohm termination: power off, measure CAN-H to CAN-L."
-echo "             ~60 ohm = both terminators, ~120 = one, open = none or a broken lead"
-echo "          4. were the VESCs ever calibrated? an uncalibrated VESC never"
-echo "             puts a frame on the bus at all"
-exit 1
-}
-
-main 2>&1 | tee "\$LOG"
-RC=\${PIPESTATUS[0]}
-chmod 644 "\$LOG" 2>/dev/null
-echo
-echo "Full log, including the link counters and journals: \$LOG"
-echo "Send that one file; it carries no passwords or keys."
-exit \$RC
-EOF9
+    render_template usr/sbin/can-selftest | sudo tee /usr/sbin/can-selftest
 
     sudo chmod +x /usr/sbin/can-selftest
 
