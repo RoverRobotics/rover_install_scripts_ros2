@@ -1,0 +1,30 @@
+#!/bin/bash
+# Restart rover-ublox.service when the GPS driver runs but /fix has gone silent.
+TOPIC=/fix
+UNIT=rover-ublox.service
+PROBE=/usr/local/sbin/gps-probe
+SETTLE=20
+WAIT=8
+
+# GPS switched off, stopped on purpose, or still starting: nothing to do
+systemctl is-active --quiet "$UNIT" || exit 0
+since=$(systemctl show "$UNIT" -p ActiveEnterTimestampMonotonic --value)
+# seconds in bash arithmetic: mawk's %d saturates at 2^31 and silently disabled this check
+now=$(cut -d. -f1 /proc/uptime)
+[ -n "$since" ] && [ "$since" -gt 0 ] || exit 0
+[ $(( now - since / 1000000 )) -ge "$SETTLE" ] || exit 0
+
+export HOME=RUN_HOME_PLACEHOLDER
+# probe with the unit's own ROS env
+for kv in $(systemctl show "$UNIT" -p Environment --value); do
+    case "$kv" in ROS_*|RMW_*|CYCLONEDDS_*|ZENOH_*) export "$kv" ;; esac
+done
+source /opt/ros/ROS_DISTRO_PLACEHOLDER/setup.bash >/dev/null 2>&1
+source WORKSPACE_PLACEHOLDER/install/setup.bash   >/dev/null 2>&1
+
+"$PROBE" "$TOPIC" "$WAIT" && exit 0
+sleep 3
+"$PROBE" "$TOPIC" "$WAIT" && exit 0
+
+echo "gps-watchdog: no message on $TOPIC across two ${WAIT}s probes; restarting $UNIT"
+systemctl restart "$UNIT"

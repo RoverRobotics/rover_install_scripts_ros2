@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+# Exit 0 if bno055 is set active in the installed accessories.yaml, else 1.
+import sys
+import time
+import yaml
+try:
+    with open('@accessories@') as f:
+        cfg = yaml.safe_load(f) or {}
+except OSError:
+    sys.exit(1)
+imu = (cfg.get('bno055') or {}).get('ros__parameters') or {}
+if imu.get('active', False) is True:
+    sys.exit(0)
+print('rover-bno055: IMU is off (active: false under bno055 in accessories.yaml)')
+# systemd 249 (Jammy) has no restart backoff, so without this pause a switched-off
+# sensor is skipped and retried every 3 s forever. --no-wait is for callers that
+# only want the answer, like imu-watchdog.
+if '--no-wait' not in sys.argv:
+    time.sleep(30)
+sys.exit(1)

@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart can.service if the CAN link has dropped
+After=can.service
+# not Requires=: this must still run when can.service is failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/can-watchdog

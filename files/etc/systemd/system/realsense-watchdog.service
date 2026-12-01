@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart rover-realsense.service if the camera has stopped publishing
+After=rover-realsense.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=120
+ExecStart=/usr/sbin/realsense-watchdog

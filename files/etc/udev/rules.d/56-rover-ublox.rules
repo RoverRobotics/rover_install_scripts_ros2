@@ -1,0 +1,2 @@
+# Start rover-ublox.service when the u-blox receiver appears (installed by setup_rover.sh --with-gps)
+ACTION=="add", SUBSYSTEM=="tty", ATTRS{idVendor}=="1546", ATTRS{idProduct}=="01a9", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rover-ublox.service"

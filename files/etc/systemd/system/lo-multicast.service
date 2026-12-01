@@ -1,0 +1,13 @@
+[Unit]
+Description=Enable multicast on loopback for ROS 2 (Cyclone DDS)
+DefaultDependencies=no
+Before=network-pre.target roverrobotics.service rover-realsense.service rover-ublox.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/ip link set lo multicast on
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

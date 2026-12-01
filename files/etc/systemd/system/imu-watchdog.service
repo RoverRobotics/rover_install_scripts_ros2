@@ -1,0 +1,8 @@
+[Unit]
+Description=Recover the BNO055 if the IMU has stopped publishing
+After=rover-bno055.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=120
+ExecStart=/usr/sbin/imu-watchdog

@@ -1,0 +1,18 @@
+#!/bin/bash
+# Both 'source' steps must run in the same shell as ros2 launch.
+
+ROS_SETUP=/opt/ros/@ROS_DISTRO@/setup.bash
+WS_SETUP=@WORKSPACE_DIR@/install/setup.bash
+
+for f in "$ROS_SETUP" "$WS_SETUP"; do
+  if [ ! -f "$f" ]; then
+    echo "roverrobotics: $f not found, workspace not built?" >&2
+    exit 1
+  fi
+done
+
+source "$ROS_SETUP"
+source "$WS_SETUP"
+
+# exec so systemd supervises ros2 launch, not a wrapper shell
+exec ros2 launch roverrobotics_driver @robot_type@_teleop.launch.py

@@ -1,0 +1,23 @@
+[Unit]
+Description=Intel RealSense camera ROS 2 node
+Wants=network-online.target
+After=network-online.target
+# no burst cap: tripping it would leave the camera down until someone noticed
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@USER@
+Environment=HOME=@HOME@
+WorkingDirectory=@HOME@
+# a camera missing at boot never recovers, so let USB enumerate it first
+ExecStartPre=/bin/sleep 20
+# leading '-' so a missing sudoers rule cannot stop the camera starting at all
+ExecStartPre=-/usr/bin/sudo -n /usr/local/sbin/reset_realsense_usb.sh
+ExecStart=/bin/bash -c 'source /opt/ros/@ROS_DISTRO@/setup.bash && source @WORKSPACE_DIR@/install/setup.bash && exec ros2 launch realsense2_camera rs_launch.py'
+Restart=always
+# every restart re-runs the USB reset, so keep some distance between attempts
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

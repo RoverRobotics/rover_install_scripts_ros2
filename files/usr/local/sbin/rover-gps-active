@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+# Exit 0 if ublox_gps_node is set active in the installed accessories.yaml, else 1.
+import sys
+import time
+import yaml
+try:
+    with open('@accessories@') as f:
+        cfg = yaml.safe_load(f) or {}
+except OSError:
+    sys.exit(1)
+gps = (cfg.get('ublox_gps_node') or {}).get('ros__parameters') or {}
+if gps.get('active', False) is True:
+    sys.exit(0)
+print('rover-ublox: GPS is off (active: false under ublox_gps_node in accessories.yaml)')
+# systemd 249 (Jammy) has no restart backoff, so without this pause a switched-off
+# receiver is skipped and retried every 3 s forever
+time.sleep(30)
+sys.exit(1)

@@ -753,6 +753,17 @@ on a running robot no longer touches the adapter.
 
 ---
 
+## Where the installed files come from
+
+Every file `setup_rover.sh` writes onto the system (the services and timers, the watchdogs,
+`enablecan`, `can-selftest`, the extra udev rules) is a normal file under `files/`, at the path
+it is installed to: `files/etc/systemd/system/can.service` becomes
+`/etc/systemd/system/can.service`. A word like `@WORKSPACE_DIR@` is replaced at install time with
+the installer's value (here, the workspace path); everything else is copied as it is. To change
+what gets installed, edit the file under `files/`.
+
+---
+
 ## Testing changes
 
 Every pull request runs ShellCheck on the scripts, then installs a Rover Pro unattended in

@@ -1,0 +1,33 @@
+#!/bin/bash
+# Restart rover-realsense.service when a RealSense is on USB but no frames arrive.
+TOPIC=/camera/camera/color/image_raw
+UNIT=rover-realsense.service
+PROBE=/usr/local/sbin/realsense-probe
+SETTLE=15
+WAIT=6
+
+# no camera fitted, or the unit is stopped on purpose: nothing to do
+lsusb | grep -qiE '8086:0b[0-9a-f]{2}' || exit 0
+systemctl is-active --quiet "$UNIT" || exit 0
+
+# give a fresh start time to open the sensors
+since=$(systemctl show "$UNIT" -p ActiveEnterTimestampMonotonic --value)
+# seconds in bash arithmetic: mawk's %d saturates at 2^31 and silently disabled this check
+now=$(cut -d. -f1 /proc/uptime)
+[ -n "$since" ] && [ "$since" -gt 0 ] || exit 0
+[ $(( now - since / 1000000 )) -ge "$SETTLE" ] || exit 0
+
+export HOME=RUN_HOME_PLACEHOLDER
+# probe with the unit's own ROS env
+for kv in $(systemctl show "$UNIT" -p Environment --value); do
+    case "$kv" in ROS_*|RMW_*|CYCLONEDDS_*|ZENOH_*) export "$kv" ;; esac
+done
+source /opt/ros/ROS_DISTRO_PLACEHOLDER/setup.bash >/dev/null 2>&1
+source WORKSPACE_PLACEHOLDER/install/setup.bash   >/dev/null 2>&1
+
+"$PROBE" "$TOPIC" "$WAIT" && exit 0
+sleep 3
+"$PROBE" "$TOPIC" "$WAIT" && exit 0
+
+echo "realsense-watchdog: no frame on $TOPIC across two ${WAIT}s probes; restarting $UNIT"
+systemctl restart "$UNIT"
