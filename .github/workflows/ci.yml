@@ -1,4 +1,5 @@
-# Check every install script before it reaches main: syntax (bash -n) and ShellCheck.
+# Check every install script before it reaches main: syntax (bash -n) and ShellCheck, then a
+# real unattended install in clean ROS 2 Humble and Jazzy containers (tests/install_test.sh).
 name: CI
 
 on:
@@ -29,10 +30,26 @@ jobs:
 
       - name: Syntax (bash -n)
         run: |
-          for f in *.sh; do
+          for f in *.sh tests/*.sh; do
             echo "bash -n $f"
             bash -n "$f"
           done
 
       - name: ShellCheck
-        run: shellcheck --external-sources *.sh
+        run: shellcheck --external-sources *.sh tests/*.sh
+
+  install-test:
+    name: install-test (${{ matrix.distro }})
+    needs: shellcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+    container: ros:${{ matrix.distro }}-ros-base
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install a Rover Pro and check the result
+        run: SRC="$GITHUB_WORKSPACE" bash tests/install_test.sh

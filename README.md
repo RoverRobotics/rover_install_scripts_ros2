@@ -753,6 +753,22 @@ on a running robot no longer touches the adapter.
 
 ---
 
+## Testing changes
+
+Every pull request runs ShellCheck on the scripts, then installs a Rover Pro unattended in
+clean ROS 2 Humble and Jazzy containers and checks the result (`tests/install_test.sh`): the
+build, the udev rules and `dialout`, the launch files, a re-run with another gamepad, and a
+re-run that changes nothing. To run the same test on your computer (needs Docker):
+
+```bash
+docker run --rm -v "$PWD":/src:ro ros:jazzy-ros-base bash /src/tests/install_test.sh
+```
+
+CAN, the RealSense camera, the services and the gamepad itself need real hardware, so test
+changes to those on a robot.
+
+---
+
 ## Need help?
 
 Check the [Rover Robotics documentation](https://roverrobotics.com) or open a
