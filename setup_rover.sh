@@ -590,7 +590,7 @@ if [ "$install_can" = true ]; then
         print_red "The L4T kernel does not ship it, so the USB-CAN adapter will"
         print_red "enumerate as a USB device but never produce a CAN interface."
         print_red "Build it first:"
-        print_red "    $SCRIPT_DIR/setup_jetson_can.sh"
+        print_red "    $SCRIPT_DIR/jetson/setup_jetson_can.sh"
     else
         print_red "gs_usb kernel module is NOT available."
         print_red "It normally ships with the stock Ubuntu kernel. Try:"
