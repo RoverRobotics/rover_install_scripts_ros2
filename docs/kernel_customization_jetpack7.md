@@ -13,8 +13,8 @@ first boot, which is what you want when you are producing a base image.
 On a Jetson that is already running, **do not do this.** Use the scripts instead:
 
 ```bash
-./setup_jetson_can.sh        # USB-CAN
-./setup_jetson_gamepad.sh    # PS4/PS5 controller
+./jetson/setup_jetson_can.sh        # USB-CAN
+./jetson/setup_jetson_gamepad.sh    # PS4/PS5 controller
 ```
 
 They build the same drivers as out-of-tree kernel modules against the kernel already on
@@ -264,12 +264,12 @@ usually leaves out the udev rule.
 `setup_rover.sh` configures CAN but does not build the driver, so it checks for it first.
 On an image produced by this document the driver is already in the kernel and it will
 report `gs_usb kernel module available`. On a stock L4T kernel it warns that `gs_usb` is
-missing and carries on without CAN: run `./setup_jetson_can.sh` (which builds `gs_usb` as a
+missing and carries on without CAN: run `./jetson/setup_jetson_can.sh` (which builds `gs_usb` as a
 module) and then `setup_rover.sh` again.
 
 The controller works the same way: `setup_rover.sh` sets the pad map and udev rules but
 does not build the pad driver. If you added the gamepad options above you need nothing
-further. Otherwise run `./setup_jetson_gamepad.sh`, which builds it as a module and exits
+further. Otherwise run `./jetson/setup_jetson_gamepad.sh`, which builds it as a module and exits
 without doing anything if the kernel already provides it.
 
 > **Note on interface naming.** Older versions of this document told you to change `can0`

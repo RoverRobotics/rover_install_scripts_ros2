@@ -142,6 +142,13 @@ for wheel in 13 15; do
         grep -q "hand-edited" "/tmp/robot_max_wheel$wheel.log"
 done
 
+# --- the Jetson scripts moved to jetson/; the old commands must still work --------------------
+check "old ./setup_jetson_gamepad.sh runs jetson/setup_jetson_gamepad.sh (--help)" \
+    grep -q "jetson/setup_jetson_gamepad.sh" <<<"$(./setup_jetson_gamepad.sh --help)"
+check "wrapper ./setup_jetson_can.sh points at jetson/setup_jetson_can.sh" \
+    grep -q 'jetson/setup_jetson_can.sh' setup_jetson_can.sh
+check "jetson/setup_jetson_can.sh is executable" [ -x jetson/setup_jetson_can.sh ]
+
 # --- option without its value ----------------------------------------------------------
 timeout 10 ./setup_rover.sh -y -r > /tmp/run4.log 2>&1
 rc=$?
