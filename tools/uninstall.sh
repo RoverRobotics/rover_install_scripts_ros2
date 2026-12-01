@@ -28,7 +28,7 @@ usage() {
     cat <<EOF_USAGE
 Rover Robotics ROS 2 uninstall
 
-Usage: ./uninstall_rover_script.sh [options]
+Usage: ./tools/uninstall.sh [options]
 
 With no options it removes everything setup_rover.sh set up on the system:
 services and watchdogs, helper scripts, sudoers entries, udev rules, the
@@ -49,7 +49,7 @@ Also remove (each asks first unless -y):
                     packages the Jetson boots from are never touched.
       --docker      Docker, which JetPack installs on JetPack 7, and its apt source
       --all         All of the above: back to the computer as it was before
-                    ros2_installation.sh and setup_rover.sh
+                    tools/ros2_installation.sh and setup_rover.sh
   -y, --yes         Do not ask
   -h, --help        Show this message
 EOF_USAGE

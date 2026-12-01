@@ -10,8 +10,8 @@ For people changing the installer.
 | `lib/` | The steps, one file per topic: `common.sh` (output, prompts, progress, apt and sudo helpers), `cli.sh` (options and `--help`), `questions.sh` (robot, wheels, gamepad, components, summary), `workspace.sh` (packages, rosdep, per-robot patches), `middleware.sh` (Fast DDS, Cyclone, Zenoh, `ROS_DOMAIN_ID`), `services.sh`, `can.sh`, `imu.sh`, `gps.sh`, `realsense.sh` |
 | `files/` | Every file the installer writes onto the system, at its install path (see [Where the installed files come from](what_gets_installed.md#where-the-installed-files-come-from)) |
 | `udev/` | The udev rules |
-| `ros2_installation.sh`, `uninstall_rover_script.sh` | Install ROS 2; remove what `setup_rover.sh` set up |
-| `jetson/` | Jetson only: `setup_jetson_can.sh` and `setup_jetson_gamepad.sh` build the CAN and gamepad kernel modules (the old `./setup_jetson_*.sh` commands still work) |
+| `tools/` | `ros2_installation.sh` installs ROS 2 (`setup_rover.sh --install-ros` runs it too); `uninstall.sh` removes what `setup_rover.sh` set up |
+| `jetson/` | Jetson only: `setup_jetson_can.sh` and `setup_jetson_gamepad.sh` build the CAN and gamepad kernel modules |
 | `docs/` | Every guide beyond the README's install steps (listed under [More documentation](../README.md#more-documentation)) |
 | `tests/` | The install test CI runs (see [Testing changes](#testing-changes)) |
 

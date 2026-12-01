@@ -34,7 +34,7 @@ ticked by default. See [CAN interface naming](#can-interface-naming) below.
     --with-jetpack   Jetson + RealSense: install JetPack and CUDA if CUDA is missing
     --no-jetpack     Never install JetPack/CUDA
     --no-udev        Skip the udev rules
-    --install-ros    Install the matching ROS 2 if it is missing (runs ros2_installation.sh)
+    --install-ros    Install the matching ROS 2 if it is missing (runs tools/ros2_installation.sh)
     --jp6            Force the JetPack 6 gamepad mapping
     --no-jp6         Force the stock gamepad mapping
 -y, --yes            Non-interactive
@@ -70,7 +70,7 @@ genuinely failed bus.
 `udev/99-can-usb.rules` therefore binds the adapter to the fixed name
 **`rovercan`** by USB vendor and product ID, and `setup_rover.sh` updates
 `device_port` in the robot's config to match. The same name is used by
-`enablecan`, `can-watchdog`, `setup_jetson_can.sh` and the driver config, so
+`enablecan`, `can-watchdog`, `jetson/setup_jetson_can.sh` and the driver config, so
 everything agrees.
 
 > **Note:** that config edit is local to your clone. Running `git pull` inside

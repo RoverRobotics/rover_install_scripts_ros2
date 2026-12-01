@@ -19,7 +19,7 @@ Options:
   -d, --distro NAME    ROS 2 distro (humble, jazzy). Default: the one installed,
                        or the one matching Ubuntu (22.04 humble, 24.04 jazzy)
       --install-ros    If that ROS 2 is missing, install it without asking
-                       (runs ros2_installation.sh)
+                       (runs tools/ros2_installation.sh)
       --with-service   Start the driver at boot (roverrobotics.service)
       --with-can       Set up the USB-CAN adapter: can.service, can-watchdog,
                        can-selftest (CAN robots; default yes)

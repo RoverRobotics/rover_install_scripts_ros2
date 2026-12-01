@@ -275,7 +275,7 @@ without doing anything if the kernel already provides it.
 > **Note on interface naming.** Older versions of this document told you to change `can0`
 > to `can2` in the install scripts on an AGX Orin, because the onboard CAN controllers
 > take the low numbers. That is no longer necessary. `setup_rover.sh` and
-> `setup_jetson_can.sh` install a udev rule that binds the adapter by USB VID:PID
+> `jetson/setup_jetson_can.sh` install a udev rule that binds the adapter by USB VID:PID
 > (`1d50:606f`) and names it `rovercan`, so the kernel's `canN` ordering does not matter.
 
 > **The gamepad button map changes** once a real pad driver is in use. The generic HID
@@ -301,7 +301,7 @@ sudo apt install backport-iwlwifi-dkms
 ```
 
 Then clone this repository and run `./setup_rover.sh` as above. It installs ROS 2 for you
-if it is missing - `--install-ros` skips the prompt and runs `ros2_installation.sh`.
+if it is missing - `--install-ros` skips the prompt and runs `tools/ros2_installation.sh`.
 
 ---
 

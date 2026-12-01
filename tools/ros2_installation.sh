@@ -25,7 +25,7 @@ usage() {
   cat <<'EOF_USAGE'
 ROS 2 installer (Humble / Jazzy) for Ubuntu Jammy / Noble
 
-Usage: ./ros2_installation.sh [options]
+Usage: ./tools/ros2_installation.sh [options]
 
 With no options the script prompts for the distro and package set.
 
@@ -43,10 +43,10 @@ Options:
   -h, --help           Show this message
 
 Examples:
-  ./ros2_installation.sh                    # interactive
-  ./ros2_installation.sh -d 1 -p 1 -y       # humble, desktop, unattended
-  ./ros2_installation.sh -d jazzy -p base
-  ./ros2_installation.sh -d humble -p base --force
+  ./tools/ros2_installation.sh                    # interactive
+  ./tools/ros2_installation.sh -d 1 -p 1 -y       # humble, desktop, unattended
+  ./tools/ros2_installation.sh -d jazzy -p base
+  ./tools/ros2_installation.sh -d humble -p base --force
 EOF_USAGE
 }
 

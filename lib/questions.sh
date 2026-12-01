@@ -8,7 +8,7 @@ offer_ros_install() {
     local d="$1"
     if [ "$ASSUME_YES" = true ] && [ "$ARG_INSTALL_ROS" != true ]; then
         print_red "ROS 2 $d is not installed. Add --install-ros to install it, or run:"
-        echo "    ./ros2_installation.sh -d $d"
+        echo "    ./tools/ros2_installation.sh -d $d"
         exit 1
     fi
     if [ "$ARG_INSTALL_ROS" != true ] && ! early_yesno \
@@ -19,15 +19,15 @@ its '$d' branch.
 
 Install ROS 2 $d (desktop) now? It takes 15 to 30 minutes." yes; then
         echo "Nothing was changed. Install ROS 2 later with:"
-        echo "    ./ros2_installation.sh -d $d"
+        echo "    ./tools/ros2_installation.sh -d $d"
         exit 0
     fi
-    print_bold "Installing ROS 2 $d with ros2_installation.sh"
+    print_bold "Installing ROS 2 $d with tools/ros2_installation.sh"
     # the ROS install is the first apt work on a bare computer, so it waits for the lock too
     start_sudo_keepalive
     start_apt_lock_wait
     local yflag=""; [ "$ASSUME_YES" = true ] && yflag="-y"
-    if ! bash "$SCRIPT_DIR/ros2_installation.sh" -d "$d" -p desktop $yflag || [ ! -d "/opt/ros/$d" ]; then
+    if ! bash "$SCRIPT_DIR/tools/ros2_installation.sh" -d "$d" -p desktop $yflag || [ ! -d "/opt/ros/$d" ]; then
         print_red "ROS 2 $d installation did not complete; see the messages above."
         exit 1
     fi
