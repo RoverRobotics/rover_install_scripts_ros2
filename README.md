@@ -753,6 +753,21 @@ on a running robot no longer touches the adapter.
 
 ---
 
+## How the repository is organised
+
+| Path | What is in it |
+|---|---|
+| `setup_rover.sh` | The installer you run: reads the options, asks the questions, then runs each step in order |
+| `lib/` | The steps, one file per topic: `common.sh` (output, prompts, progress, apt and sudo helpers), `cli.sh` (options and `--help`), `questions.sh` (robot, wheels, gamepad, components, summary), `workspace.sh` (packages, rosdep, per-robot patches), `middleware.sh` (Fast DDS, Cyclone, Zenoh, `ROS_DOMAIN_ID`), `services.sh`, `can.sh`, `imu.sh`, `gps.sh`, `realsense.sh` |
+| `files/` | Every file the installer writes onto the system, at its install path (see below) |
+| `udev/` | The udev rules |
+| `ros2_installation.sh`, `uninstall_rover_script.sh` | Install ROS 2; remove what `setup_rover.sh` set up |
+| `setup_jetson_can.sh`, `setup_jetson_gamepad.sh` | Jetson only: build the CAN and gamepad kernel modules |
+| `docs/` | CAN, diagnostics and Jetson kernel guides |
+| `tests/` | The install test CI runs (see [Testing changes](#testing-changes)) |
+
+To change one part of the install, edit its file in `lib/`; `setup_rover.sh` only decides the order.
+
 ## Where the installed files come from
 
 Every file `setup_rover.sh` writes onto the system (the services and timers, the watchdogs,
