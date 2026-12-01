@@ -1,0 +1,6 @@
+# ShellCheck settings for lib/ (CI runs `shellcheck lib/*.sh`). These files are sourced by
+# setup_rover.sh and share its variables, which a check of one file cannot see:
+#   SC2154 "referenced but not assigned" - set in setup_rover.sh or another lib file
+#   SC2034 "appears unused"              - read in setup_rover.sh or another lib file
+# SC2181 as in the top-level .shellcheckrc (the deliberate $? checks).
+disable=SC2181,SC2154,SC2034
