@@ -449,6 +449,7 @@ packages=(
     "ros-$ROS_DISTRO-joint-state-publisher"
     "ros-$ROS_DISTRO-xacro"
     "ros-$ROS_DISTRO-joy-linux"
+    "python3-rosdep"   # installs whatever the workspace packages declare (run_rosdep)
     "python3-serial"
     "python3-smbus"
     "git"
@@ -1797,6 +1798,38 @@ EOF_LOMC
     sudo systemctl enable --now lo-multicast.service >/dev/null 2>&1
 }
 
+# Services that run ROS nodes and get their middleware and domain from add_ros_env. The
+# watchdogs copy theirs from these units, so they follow automatically.
+ROS_ENV_UNITS=(roverrobotics.service rover-bno055.service rover-realsense.service rover-ublox.service)
+
+# A re-run that changes the middleware or the domain must reach the services that are
+# already installed, not only ~/.bashrc: units are only rewritten when their option is
+# chosen again, so without this a robot keeps the old middleware in its services and
+# stops seeing the terminals.
+refresh_unit_ros_env() {
+    local name unit refreshed=()
+    for name in "${ROS_ENV_UNITS[@]}"; do
+        unit="/etc/systemd/system/$name"
+        [ -f "$unit" ] || continue
+        sudo sed -i -e '/^Environment=RMW_IMPLEMENTATION=/d' -e '/^Environment=CYCLONEDDS_URI=/d' \
+                    -e '/^Environment=ZENOH_SESSION_CONFIG_URI=/d' -e '/^Environment=ZENOH_ROUTER_CHECK_ATTEMPTS=/d' \
+                    -e '/^Environment=ROS_DOMAIN_ID=/d' \
+                    -e '/^After=rover-zenohd.service$/d' -e '/^Wants=rover-zenohd.service$/d' "$unit"
+        add_ros_env "$unit"
+        refreshed+=("$name")
+    done
+    # the router only matters while the services use Zenoh
+    if [ "$rmw_choice" != zenoh ] && systemctl is-enabled --quiet rover-zenohd.service 2>/dev/null; then
+        sudo systemctl disable --now rover-zenohd.service >/dev/null 2>&1
+        print_italic "  rover-zenohd.service stopped and disabled (not using Zenoh)"
+    fi
+    if [ ${#refreshed[@]} -gt 0 ]; then
+        sudo systemctl daemon-reload
+        print_green "  Middleware and ROS_DOMAIN_ID updated in: ${refreshed[*]}"
+    fi
+    return 0
+}
+
 # One middleware's variables in ~/.bashrc and /etc/environment, and never two.
 # A `grep -q "^RMW_IMPLEMENTATION="` guard read any existing value as "already done",
 # so a second run with a different middleware left the two files disagreeing, and
@@ -2689,6 +2722,37 @@ EOF9
     sudo systemctl restart can.service
 }
 
+# Install the dependencies the workspace packages declare, instead of relying on the
+# fixed apt list above. Left out on purpose: roverrobotics_gazebo (humble only; it would
+# pull Gazebo onto the robot), realsense-ros (built against the source librealsense on a
+# Jetson; rosdep would add a second, apt librealsense) and test-only dependencies.
+run_rosdep() {
+    local paths=() pkg_xml dir
+    while IFS= read -r pkg_xml; do
+        dir=$(dirname "$pkg_xml")
+        case "$dir" in
+            */roverrobotics_gazebo|*/realsense-ros|*/realsense-ros/*) continue ;;
+        esac
+        paths+=("$dir")
+    done < <(find "$WORKSPACE_DIR/src" -name package.xml -not -path '*/.git/*' 2>/dev/null)
+    [ ${#paths[@]} -gt 0 ] || return 0
+
+    if [ ! -e /etc/ros/rosdep/sources.list.d/20-default.list ]; then
+        sudo rosdep init >/dev/null 2>&1 || true
+    fi
+    if ! run_with_progress "Updating the rosdep database" 60 rosdep update --rosdistro "$ROS_DISTRO"; then
+        print_yellow "  rosdep update failed (no internet?); building with the packages installed above"
+        return 0
+    fi
+    if run_with_progress "Installing the workspace's declared dependencies (rosdep)" 120 \
+        rosdep install -y -r --rosdistro "$ROS_DISTRO" --ignore-src --from-paths "${paths[@]}" \
+            -t build -t buildtool -t build_export -t buildtool_export -t exec; then
+        print_green "  Workspace dependencies installed (rosdep)"
+    else
+        print_yellow "  rosdep could not install every dependency; the build below shows what is missing"
+    fi
+}
+
 try_install_package() {
     local package=$1
     if run_with_progress "Installing $package" 45 sudo apt-get install -y "$package"; then
@@ -2889,7 +2953,17 @@ if [ -n "$ros_domain_id" ]; then
     setup_domain_id
     print_green "ROS_DOMAIN_ID=$ros_domain_id set in ~/.bashrc, /etc/environment and the services"
     echo ""
+elif grep -q '^export ROS_DOMAIN_ID=' ~/.bashrc 2>/dev/null; then
+    # an empty answer means the ROS default, so a value left by an earlier run goes
+    sed -i '/^export ROS_DOMAIN_ID=/d' ~/.bashrc
+    sudo sed -i '/^ROS_DOMAIN_ID=/d' /etc/environment
+    ros2 daemon stop >/dev/null 2>&1
+    print_green "ROS_DOMAIN_ID removed: this computer uses the ROS default (0)"
+    echo ""
 fi
+
+# services that already exist get the same middleware and domain as the shells
+refresh_unit_ros_env
 
 if [ "$install_gps" = true ]; then
     print_next_install "Installing the u-blox GPS driver"
@@ -2996,6 +3070,7 @@ if [ "$install_repo" = true ] || [ "$install_imu" = true ] || [ "$install_s2" = 
     source "/opt/ros/$ROS_DISTRO/setup.bash" > /dev/null
     build_est=300
     [ -d "$WORKSPACE_DIR/src/realsense-ros" ] && build_est=1200
+    run_rosdep
     run_with_progress "Building the workspace with colcon" "$build_est" colcon build
     if [ $? -ne 0 ]; then
         INSTALL_ERRORS="${INSTALL_ERRORS}  - the workspace did not build (colcon build; details in $INSTALL_LOG)\n"
@@ -3159,6 +3234,18 @@ if [ "$install_udev" = true ]; then
         print_red "Could not add $USER to plugdev: the controller light bar and rumble will not work"
     fi
 
+    # 55-roverrobotics.rules gives the robot's serial ports (motor controller, IMU, lidar,
+    # GPS) to dialout only, so the driver and its services need the membership
+    if id -nG "$USER" | grep -qw dialout; then
+        print_italic "$USER is already in dialout"
+    elif sudo usermod -aG dialout "$USER"; then
+        print_green "Added $USER to dialout, for the robot's serial ports"
+        print_italic "  Takes effect when the services restart, or at your next login"
+    else
+        print_red "Could not add $USER to dialout: the driver cannot open the robot's serial ports"
+        INSTALL_ERRORS="${INSTALL_ERRORS}  - $USER is not in dialout (sudo usermod -aG dialout $USER)\n"
+    fi
+
     print_italic "Copying Udev rules into /etc/udev/rules.d/"
     udev_copy_ok=true
     # two files: the joystick rule needs ID_INPUT_JOYSTICK, which udev only sets
@@ -3196,7 +3283,8 @@ fi
 
 # Restarts the services if they exist
 if [ -f /etc/systemd/system/roverrobotics.service ] || [ -f /etc/systemd/system/can.service ] \
-   || [ -f /etc/systemd/system/rover-realsense.service ] || [ -f /etc/systemd/system/rover-ublox.service ]; then
+   || [ -f /etc/systemd/system/rover-realsense.service ] || [ -f /etc/systemd/system/rover-ublox.service ] \
+   || [ -f /etc/systemd/system/rover-bno055.service ]; then
     print_next_install "Restarting services for convenience"
     echo ""
     if [ -f /etc/systemd/system/can.service ]; then
@@ -3213,6 +3301,14 @@ if [ -f /etc/systemd/system/roverrobotics.service ] || [ -f /etc/systemd/system/
             print_red "Failed to restart roverrobotics.service"
         else
             print_green "Restarted roverrobotics.service"
+        fi
+    fi
+    # the IMU runs in its own service; restart it too so it picks up a new middleware or domain
+    if [ -f /etc/systemd/system/rover-bno055.service ]; then
+        if sudo systemctl restart rover-bno055.service; then
+            print_green "Restarted rover-bno055.service"
+        else
+            print_red "Failed to restart rover-bno055.service"
         fi
     fi
     if [ -f /etc/systemd/system/rover-realsense.service ]; then

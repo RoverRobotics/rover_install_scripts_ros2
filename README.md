@@ -501,7 +501,7 @@ which mode it settled on.
 |---|---|---|
 | `~/rover_workspace/` | ROS 2 workspace and source repos | `setup_rover.sh` |
 | `~/rover_setup.log` | Full output of every install step | `setup_rover.sh` |
-| `/etc/udev/rules.d/55-roverrobotics.rules` | Stable `/dev` names for ESCs, IMU, LIDAR, GPS; read access to a PS4/PS5 controller's raw reports, so the input manager can stop the robot when the controller link stalls | `setup_rover.sh` |
+| `/etc/udev/rules.d/55-roverrobotics.rules` | Stable `/dev` names for ESCs, IMU, LIDAR, GPS, read/write for the `dialout` group only (the installer adds you to it); read access to a PS4/PS5 controller's raw reports, so the input manager can stop the robot when the controller link stalls | `setup_rover.sh` |
 | `/etc/udev/rules.d/70-rover-gamepad.rules` | Rumble access for any other gamepad, through evdev force feedback. Separate from the 55- file because it matches `ID_INPUT_JOYSTICK`, which udev only sets at `60-input-id.rules` | `setup_rover.sh` |
 | `/etc/udev/rules.d/99-can-usb.rules` | Renames the USB-CAN adapter to `rovercan` | both |
 | `/etc/modules-load.d/gs_usb.conf` | Loads `gs_usb` at boot (Jetson only) | `setup_rover.sh` |
@@ -621,6 +621,7 @@ and log lines are misleading.
 | Wheels keep turning for about a second after the service stops | Unit installed by an older `setup_rover.sh`, without the graceful-stop settings | Re-run `./setup_rover.sh --with-service`; the unit now sets `KillMode=mixed`, `KillSignal=SIGINT`, `TimeoutStopSec=15`, so the driver can brake the motors as it exits |
 | Wheels coast for about a second after the driver crashes | A hard crash or `kill -9` cannot send the brake; the VESCs hold the last command until their own timeout, then release | In VESC Tool, set a *Timeout Brake Current* on each VESC so it brakes instead of coasting when commands stop |
 | `UnicodeDecodeError` from colcon or rosdep | Non-UTF-8 locale | Re-run `./ros2_installation.sh`, which configures the locale |
+| `Permission denied` opening `/dev/rover-pro`, `/dev/rover-control`, `/dev/bno055` or another robot port from a terminal | The ports belong to the `dialout` group, and your login session started before the installer added you to it | Log out and in again (or reboot). Check with `id -nG`; if `dialout` is missing: `sudo usermod -aG dialout $USER` |
 | `apt update` signature error | Stale ROS keyring | `./ros2_installation.sh --refresh-keys` |
 | A step shows `FAILED` | See the lines printed under it | The whole output of that step is in `~/rover_setup.log` |
 | A step sits at 99%, `taking longer than usual` | Slow download or a slower computer, not a hang while the spinner turns | Wait; check `tail -f ~/rover_setup.log` in a second terminal to watch it |
@@ -651,8 +652,18 @@ place with `git pull --ff-only` rather than failing, and re-applies the CAN
 name, wheel size, controller and gamepad map every time, so re-running after a
 `git pull` is the supported way to restore them.
 
-Anything patched into the source tree is applied **before** `colcon build`. If
-you edit a launch file or config by hand afterwards, rebuild:
+Anything patched into the source tree is applied **before** `colcon build`, and a
+re-run rebuilds the workspace whenever it changed one of those files (for example
+`-g ps4` on a robot set up for a PS5). Before building, `rosdep` installs whatever
+the workspace packages declare (not the simulation package, not test-only
+dependencies).
+
+A re-run also brings the services that are already installed (driver, IMU, camera,
+GPS) in line with the middleware (`--rmw`) and `ROS_DOMAIN_ID` chosen this time, and
+restarts them, so the robot and your terminals keep seeing each other. Leaving
+`ROS_DOMAIN_ID` empty when asked removes it (ROS default 0).
+
+If you edit a launch file or config by hand afterwards, rebuild:
 
 ```bash
 cd ~/rover_workspace && colcon build
