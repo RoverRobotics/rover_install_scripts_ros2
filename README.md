@@ -296,6 +296,7 @@ journalctl -u roverrobotics.service -f
 | [Jetson CAN setup](docs/jetson_can_setup.md) ([quick start](docs/jetson_can_setup_quickstart.md)) | The CAN setup on a Jetson by hand |
 | [Jetson kernel: JetPack 6](docs/kernel_customization_jetpack6.md), [JetPack 7](docs/kernel_customization_jetpack7.md) | Building a Jetson kernel with CAN and gamepad support |
 | [Working on these scripts](docs/development.md) | How the repository is organised, and the tests CI runs |
+| [Changelog](CHANGELOG.md) | What changed in each release, and commands that moved |
 
 ---
 
