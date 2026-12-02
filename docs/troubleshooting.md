@@ -25,9 +25,9 @@ and log lines are misleading.
 | Driver dies at boot, works by hand | Driver started before the CAN bus | `journalctl -u roverrobotics.service`; the unit is ordered `After=can.service` and retries every 5 s |
 | Wheels keep turning for about a second after the service stops | Unit installed by an older `setup_rover.sh`, without the graceful-stop settings | Re-run `./setup_rover.sh --with-service`; the unit now sets `KillMode=mixed`, `KillSignal=SIGINT`, `TimeoutStopSec=15`, so the driver can brake the motors as it exits |
 | Wheels coast for about a second after the driver crashes | A hard crash or `kill -9` cannot send the brake; the VESCs hold the last command until their own timeout, then release | In VESC Tool, set a *Timeout Brake Current* on each VESC so it brakes instead of coasting when commands stop |
-| `UnicodeDecodeError` from colcon or rosdep | Non-UTF-8 locale | Re-run `./ros2_installation.sh`, which configures the locale |
+| `UnicodeDecodeError` from colcon or rosdep | Non-UTF-8 locale | Re-run `./tools/ros2_installation.sh`, which configures the locale |
 | `Permission denied` opening `/dev/rover-pro`, `/dev/rover-control`, `/dev/bno055` or another robot port from a terminal | The ports belong to the `dialout` group, and your login session started before the installer added you to it | Log out and in again (or reboot). Check with `id -nG`; if `dialout` is missing: `sudo usermod -aG dialout $USER` |
-| `apt update` signature error | Stale ROS keyring | `./ros2_installation.sh --refresh-keys` |
+| `apt update` signature error | Stale ROS keyring | `./tools/ros2_installation.sh --refresh-keys` |
 | A step shows `FAILED` | See the lines printed under it | The whole output of that step is in `~/rover_setup.log` |
 | A step sits at 99%, `taking longer than usual` | Slow download or a slower computer, not a hang while the spinner turns | Wait; check `tail -f ~/rover_setup.log` in a second terminal to watch it |
 | udev `/dev` symlinks missing | `setserial` not installed | Re-run `./setup_rover.sh`; it is in the package list |

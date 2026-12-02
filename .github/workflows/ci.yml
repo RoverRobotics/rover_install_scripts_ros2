@@ -30,14 +30,14 @@ jobs:
 
       - name: Syntax (bash -n)
         run: |
-          for f in *.sh lib/*.sh jetson/*.sh tests/*.sh; do
+          for f in *.sh lib/*.sh jetson/*.sh tools/*.sh tests/*.sh; do
             echo "bash -n $f"
             bash -n "$f"
           done
 
       - name: ShellCheck
         run: |
-          shellcheck --external-sources *.sh jetson/*.sh tests/*.sh
+          shellcheck --external-sources *.sh jetson/*.sh tools/*.sh tests/*.sh
           # lib/ separately: ShellCheck reports problems only in the files it is given, not in
           # the files they source (lib/.shellcheckrc explains the two cross-file rules it skips)
           shellcheck lib/*.sh

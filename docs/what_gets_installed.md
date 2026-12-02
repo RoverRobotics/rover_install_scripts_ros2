@@ -48,3 +48,11 @@ it is installed to: `files/etc/systemd/system/can.service` becomes
 `/etc/systemd/system/can.service`. A word like `@WORKSPACE_DIR@` is replaced at install time with
 the installer's value (here, the workspace path); everything else is copied as it is. To change
 what gets installed, edit the file under `files/`.
+
+The three main udev rules are in `udev/` and are copied as they are. To install them by hand,
+from the repository folder:
+
+```bash
+sudo cp udev/55-roverrobotics.rules udev/70-rover-gamepad.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```

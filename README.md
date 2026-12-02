@@ -39,14 +39,14 @@ Optional: `setup_rover.sh` (Step 3) checks for ROS 2 and offers to install it.
 
 If ROS 2 is already installed, the installer uses it and the matching driver
 branch. If both are installed, it uses the one that matches Ubuntu. If none is
-installed, it offers to install the right one by running `ros2_installation.sh`
+installed, it offers to install the right one by running `tools/ros2_installation.sh`
 (desktop package set). Other Ubuntu releases are not supported.
 
 To install ROS 2 on its own, for example to choose the smaller `base` package
 set:
 
 ```bash
-./ros2_installation.sh
+./tools/ros2_installation.sh
 ```
 
 You will be asked which distribution (Humble or Jazzy) and whether you want the
@@ -67,7 +67,7 @@ You will be asked which distribution (Humble or Jazzy) and whether you want the
 ```
 
 ```bash
-./ros2_installation.sh -d humble -p base -y
+./tools/ros2_installation.sh -d humble -p base -y
 ```
 
 `--upgrade` is off by default on purpose: on a Jetson a full upgrade can pull

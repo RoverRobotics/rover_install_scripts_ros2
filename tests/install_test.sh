@@ -142,12 +142,15 @@ for wheel in 13 15; do
         grep -q "hand-edited" "/tmp/robot_max_wheel$wheel.log"
 done
 
-# --- the Jetson scripts moved to jetson/; the old commands must still work --------------------
-check "old ./setup_jetson_gamepad.sh runs jetson/setup_jetson_gamepad.sh (--help)" \
-    grep -q "jetson/setup_jetson_gamepad.sh" <<<"$(./setup_jetson_gamepad.sh --help)"
-check "wrapper ./setup_jetson_can.sh points at jetson/setup_jetson_can.sh" \
-    grep -q 'jetson/setup_jetson_can.sh' setup_jetson_can.sh
+# --- the helper scripts live in jetson/ and tools/; only setup_rover.sh is at the top -----------
+check "only setup_rover.sh is at the top level" [ "$(ls ./*.sh)" = "./setup_rover.sh" ]
+check "jetson/setup_jetson_gamepad.sh --help names its own path" \
+    grep -q "jetson/setup_jetson_gamepad.sh" <<<"$(./jetson/setup_jetson_gamepad.sh --help)"
 check "jetson/setup_jetson_can.sh is executable" [ -x jetson/setup_jetson_can.sh ]
+check "tools/ros2_installation.sh --help names its own path" \
+    grep -q "tools/ros2_installation.sh" <<<"$(./tools/ros2_installation.sh --help)"
+check "tools/uninstall.sh --help names its own path" \
+    grep -q "tools/uninstall.sh" <<<"$(./tools/uninstall.sh --help)"
 
 # --- option without its value ----------------------------------------------------------
 timeout 10 ./setup_rover.sh -y -r > /tmp/run4.log 2>&1

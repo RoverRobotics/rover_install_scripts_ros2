@@ -27,7 +27,7 @@ cd ~/rover_workspace && colcon build
 ## Uninstall
 
 ```bash
-./uninstall_rover_script.sh
+./tools/uninstall.sh
 ```
 
 With no options it removes everything `setup_rover.sh` set up on the system:
@@ -47,11 +47,11 @@ unless you add `-y`:
 | `--ros` | ROS 2: every `ros-<distro>-*` package, colcon and rosdep, the ROS apt source and keyring, and the ROS lines in `~/.bashrc` |
 | `--jetpack` | NVIDIA JetPack and CUDA (`nvidia-jetpack` and everything it brought in) and the CUDA lines in `~/.bashrc`. The L4T packages the Jetson boots from are never removed |
 | `--docker` | Docker, which JetPack 7 installs, and its apt source |
-| `--all` | all of the above: the computer as it was before `ros2_installation.sh` and `setup_rover.sh` |
+| `--all` | all of the above: the computer as it was before `tools/ros2_installation.sh` and `setup_rover.sh` |
 
 ```bash
-./uninstall_rover_script.sh --workspace --realsense   # start the rover setup over, keep ROS and CUDA
-./uninstall_rover_script.sh --all                     # back to a bare computer
+./tools/uninstall.sh --workspace --realsense   # start the rover setup over, keep ROS and CUDA
+./tools/uninstall.sh --all                       # back to a bare computer
 ```
 
 Reboot afterwards. Packages the installer added that other software may also use,
