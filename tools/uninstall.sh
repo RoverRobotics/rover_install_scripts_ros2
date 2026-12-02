@@ -301,8 +301,13 @@ if [ "$DO_ROS" = true ] || [ "$DO_JETPACK" = true ] || [ "$DO_DOCKER" = true ] |
 fi
 
 if [ "$reload_udev" = true ]; then
-    sudo udevadm control --reload-rules > /dev/null && sudo udevadm trigger > /dev/null && \
-        print_green "Reloaded udev rules"
+    # no udev daemon in a container: the removed rules are already gone from disk
+    if sudo udevadm control --ping >/dev/null 2>&1; then
+        sudo udevadm control --reload-rules > /dev/null && sudo udevadm trigger > /dev/null && \
+            print_green "Reloaded udev rules"
+    else
+        print_yellow "udev is not running here (a container?); nothing to reload"
+    fi
 fi
 
 echo ""
