@@ -4,7 +4,7 @@ Notable changes to the Rover Robotics ROS 2 install scripts. Dates are when the 
 `main`. Versions follow [Semantic Versioning](https://semver.org): a new major version means a
 command or option you use may have changed.
 
-## [Unreleased]
+## [1.0.1] - 2026-12-02
 
 ### Fixed
 - The RealSense build failed in a Docker image build on a Jetson without swap: Intel's script
