@@ -101,6 +101,15 @@ install_librealsense() {
             print_yellow "  libuvc_installation.sh still has a prompt; upstream may have changed"
         fi
 
+        # Intel's script makes a swap file when the system has none. A container
+        # cannot turn swap on, and under 'bash -e' the failed swapon ends the build.
+        if [ "$IN_CONTAINER" = true ]; then
+            sed -i '/swapon --show | wc -l/,/^fi$/d' libuvc_installation.sh
+            if grep -q 'swapon' libuvc_installation.sh; then
+                print_yellow "  libuvc_installation.sh still sets up swap; upstream may have changed"
+            fi
+        fi
+
         local jobs rs_est
         jobs=$(build_jobs)
         sed -i "s|^make -j[0-9]*\$|make -j$jobs|" libuvc_installation.sh
