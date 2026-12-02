@@ -205,6 +205,14 @@ echo ""
 #   IS_TEGRA -> gs_usb must be built (L4T ships none; mainline kernels do),
 #               and librealsense must be built from source (no arm64 debs)
 #   IS_JP6   -> use the _jp6 gamepad map (JP6 joydev order differs)
+# In a container the host owns the kernel modules, udev, swap and the CAN interface, so
+# the steps and checks for those are skipped there. A 'docker build' step has none of the
+# usual markers, so an image build sets ROVER_IN_CONTAINER=1.
+IN_CONTAINER=false
+if [ "${ROVER_IN_CONTAINER:-}" = 1 ] || [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
+    IN_CONTAINER=true
+fi
+
 IS_TEGRA=false
 IS_JP6=false
 L4T_RELEASE=""
@@ -531,6 +539,7 @@ if [ "$install_realsense_opt" = true ]; then
         install_realsense_ros
     else
         print_yellow "  Skipping the ROS wrapper because the SDK step did not succeed"
+        INSTALL_ERRORS="${INSTALL_ERRORS}  - the RealSense SDK did not install (details in $INSTALL_LOG)\n"
     fi
     echo ""
 fi
@@ -583,7 +592,9 @@ if [ "$install_can" = true ]; then
         print_green "Successfully installed 99-can-usb.rules ($CAN_IFACE)"
     fi
 
-    if [ "$CAN_MODULE_OK" = true ]; then
+    if [ "$IN_CONTAINER" = true ]; then
+        print_italic "In a container: gs_usb and $CAN_IFACE are set up on the host"
+    elif [ "$CAN_MODULE_OK" = true ]; then
         print_green "gs_usb kernel module available"
     elif [ "$IS_TEGRA" = true ]; then
         print_red "gs_usb kernel module is NOT available on this Jetson."
@@ -598,7 +609,9 @@ if [ "$install_can" = true ]; then
     fi
 
     # ifconfig without -a hides down interfaces; ask the kernel directly
-    if ip link show "$CAN_IFACE" >/dev/null 2>&1; then
+    if [ "$IN_CONTAINER" = true ]; then
+        :
+    elif ip link show "$CAN_IFACE" >/dev/null 2>&1; then
         state=$(ip -brief link show "$CAN_IFACE" | awk '{print $2}')
         if [ "$state" = "UP" ]; then
             print_green "Set up $CAN_IFACE successfully (state: $state)"
@@ -872,8 +885,10 @@ echo "      systemctl status roverrobotics.service"
 echo "      sudo systemctl restart roverrobotics.service"
 echo ""
 fi
+if [ "$IN_CONTAINER" != true ]; then
 print_yellow "  Reboot recommended, so the udev rules, the gs_usb module and the"
 print_yellow "  interface rename all take effect cleanly."
+fi
 
 # non-zero exit when a step failed, so scripts and CI that run this installer can tell
 [ -z "$INSTALL_ERRORS" ]

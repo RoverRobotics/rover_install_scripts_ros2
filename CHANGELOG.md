@@ -4,6 +4,17 @@ Notable changes to the Rover Robotics ROS 2 install scripts. Dates are when the 
 `main`. Versions follow [Semantic Versioning](https://semver.org): a new major version means a
 command or option you use may have changed.
 
+## [Unreleased]
+
+### Fixed
+- The RealSense build failed in a Docker image build on a Jetson without swap: Intel's script
+  tries to turn on a swap file, which a container cannot do. The installer now drops that step
+  when it runs in a container.
+- In a container, the installer no longer reports a missing `gs_usb` module or `rovercan`
+  interface, or recommends a reboot: those belong to the host.
+- ShellCheck 0.11 (SC2329) in `can-selftest`, and `tools/uninstall.sh` no longer prints a udev
+  reload error where udev is not running.
+
 ## [1.0.0] - 2026-12-01
 
 The first tagged release. It collects everything since ROS 2 Jazzy support arrived (#11): the
