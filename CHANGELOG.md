@@ -9,7 +9,10 @@ command or option you use may have changed.
 ### Fixed
 - The RealSense build failed in a Docker image build on a Jetson without swap: Intel's script
   tries to turn on a swap file, which a container cannot do. The installer now drops that step
-  when it runs in a container.
+  when it runs in a container. A `docker build` step has no container marker, so an image build
+  sets `ROVER_IN_CONTAINER=1`.
+- A failed RealSense SDK build was reported as success (exit 0, no camera support). It is now
+  listed as an install error and the installer exits non-zero.
 - In a container, the installer no longer reports a missing `gs_usb` module or `rovercan`
   interface, or recommends a reboot: those belong to the host.
 - ShellCheck 0.11 (SC2329) in `can-selftest`, and `tools/uninstall.sh` no longer prints a udev
@@ -99,4 +102,5 @@ Untagged history on `main`, up to ROS 2 Jazzy support (#11, November 2025): the 
 scripts for Humble, the MAX, Mini 2WD and Mega setups, the u-blox GPS udev rule and the Jetson
 kernel instructions for CAN.
 
+[1.0.1]: https://github.com/RoverRobotics/rover_install_scripts_ros2/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/RoverRobotics/rover_install_scripts_ros2/compare/0044925...v1.0.0
