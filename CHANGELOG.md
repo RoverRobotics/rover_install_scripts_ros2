@@ -4,7 +4,7 @@ Notable changes to the Rover Robotics ROS 2 install scripts. Dates are when the 
 `main`. Versions follow [Semantic Versioning](https://semver.org): a new major version means a
 command or option you use may have changed.
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-12-01
 
 The first tagged release. It collects everything since ROS 2 Jazzy support arrived (#11): the
 installer now sets up the whole robot (driver, CAN, camera, IMU, GPS, middleware and their
@@ -50,6 +50,7 @@ install the udev rules by hand is in [What gets installed](docs/what_gets_instal
   `--realsense`, `--ros`, `--jetpack`, `--docker` or `--all` remove more.
 - **Docs:** [CAN diagnostics](docs/CAN_Diagnostics.md), Jetson kernel guides for JetPack 6 and 7
   (markdown, replacing the PDFs), and the README split into the guides under `docs/`.
+- **License:** Apache 2.0 (`LICENSE`, `NOTICE`).
 - **Testing:** every pull request runs ShellCheck on all scripts, then installs a Rover Pro in
   clean ROS 2 Humble and Jazzy containers and re-runs the installer for every other robot
   (`tests/install_test.sh`, 102 checks). See [Working on these scripts](docs/development.md).
@@ -87,4 +88,4 @@ Untagged history on `main`, up to ROS 2 Jazzy support (#11, November 2025): the 
 scripts for Humble, the MAX, Mini 2WD and Mega setups, the u-blox GPS udev rule and the Jetson
 kernel instructions for CAN.
 
-[1.0.0]: https://github.com/RoverRobotics/rover_install_scripts_ros2/compare/0044925...main
+[1.0.0]: https://github.com/RoverRobotics/rover_install_scripts_ros2/compare/0044925...v1.0.0
