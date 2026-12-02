@@ -97,7 +97,7 @@ fi
 
 # Remember what to put back.
 DRIVER_WAS=$(systemctl is-active roverrobotics.service 2>/dev/null)
-# shellcheck disable=SC2317  # runs from the EXIT trap below
+# shellcheck disable=SC2317,SC2329  # runs from the EXIT trap below
 restore() {
   ip link set "$IFACE" down 2>/dev/null
   # clear both test modes; leaving listen-only set would stop the robot driving
