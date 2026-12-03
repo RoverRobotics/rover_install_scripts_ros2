@@ -4,6 +4,30 @@ Notable changes to the Rover Robotics ROS 2 install scripts. Dates are when the 
 `main`. Versions follow [Semantic Versioning](https://semver.org): a new major version means a
 command or option you use may have changed.
 
+## [Unreleased]
+
+### Fixed
+- `jetson/setup_jetson_can.sh` wrote its own, older `enablecan` and `can.service` over the
+  ones `setup_rover.sh` installs. It now installs the same files from the same templates
+  (`files/`, with the CAN settings in `lib/can.sh`), including `can-watchdog` and
+  `can-selftest`, and leaves them alone when they are already installed that way.
+- `tools/ros2_installation.sh` wrote `/etc/apt/sources.list.d/ros2.list` even where the
+  official `ros2-apt-source` package (the ROS 2 docs' method, and in the `ros:*` Docker images)
+  already set up the ROS apt source, and every `apt-get update` then failed with
+  "Conflicting values set for option Signed-By". It now installs `ros2-apt-source` and writes
+  `ros2.list` only when GitHub cannot be reached and no other ROS source exists. A `ros2.list`
+  left by an earlier version next to another ROS source is removed. `--refresh-keys` updates
+  `ros2-apt-source`; `tools/uninstall.sh --ros` removes it.
+- `tools/uninstall.sh` purged the leftover configuration of every removed package on the
+  computer. It now purges only that of the packages the chosen options remove (ROS 2,
+  librealsense, JetPack and CUDA, Docker).
+
+### Changed
+- The RealSense source builds use fixed releases instead of moving branches: librealsense
+  `v2.59.2` (Intel's `libuvc_installation.sh` and the source it builds, which was always
+  `master`) and realsense-ros `4.59.2`. Both are set at the top of `setup_rover.sh`
+  (`LIBREALSENSE_VERSION`, `REALSENSE_ROS_VERSION`).
+
 ## [1.0.1] - 2026-12-02
 
 ### Fixed

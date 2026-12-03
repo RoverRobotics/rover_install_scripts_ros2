@@ -15,6 +15,12 @@
 #      <robot>.launch.py points at a config and a URDF that exist, and the URDF builds (xacro).
 #      For the MAX, the wheel choice reaches max.launch.py and max_teleop.launch.py.
 #      CAN robots run with --no-can: the CAN adapter itself needs real hardware.
+#   5. jetson/setup_jetson_can.sh writes no CAN files of its own, and the check it uses to leave
+#      files that are already installed alone (rendered templates count, an edited one does not)
+#   6. tools/ros2_installation.sh leaves exactly one apt source for packages.ros.org and no
+#      "Conflicting values set for option Signed-By": over an old ros2.list, on a re-run, and
+#      without ros2-apt-source
+#   7. tools/uninstall.sh purges the leftover config only of packages it removed, not others
 # Not covered (needs real hardware or systemd): CAN, RealSense, services, the gamepad itself.
 
 # no set -u: ROS setup.bash reads unset variables
@@ -151,6 +157,59 @@ check "tools/ros2_installation.sh --help names its own path" \
     grep -q "tools/ros2_installation.sh" <<<"$(./tools/ros2_installation.sh --help)"
 check "tools/uninstall.sh --help names its own path" \
     grep -q "tools/uninstall.sh" <<<"$(./tools/uninstall.sh --help)"
+
+# --- 5. CAN files: jetson/setup_jetson_can.sh and setup_rover.sh install the same ones -------
+# (the Jetson script itself needs a Jetson; this checks the shared templates and the check it uses)
+check_not "jetson/setup_jetson_can.sh writes no enablecan or can.service of its own" \
+    grep -qE 'tee /(usr/sbin/enablecan|etc/systemd/system/can\.service)' jetson/setup_jetson_can.sh
+can_check() {   # can_check <bash code>: run it with lib/common.sh and lib/can.sh loaded
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    bash -c 'BASEDIR=$1; source lib/common.sh; source lib/can.sh; eval "$2"' _ "$WORK" "$1"
+}
+# shellcheck disable=SC2016  # expanded by the inner bash
+can_check 'for f in "${CAN_FILES[@]}"; do mkdir -p "/$(dirname "$f")"; render_template "$f" > "/$f"; done'
+check "CAN files rendered from files/ count as installed" can_check can_files_installed
+echo "# edited by hand" >> /usr/sbin/enablecan
+check "a changed enablecan is reported" grep -qx /usr/sbin/enablecan <<<"$(can_check can_files_installed)"
+check_not "a changed enablecan does not count as installed" can_check can_files_installed
+
+# --- 6. ROS apt source: never a second one next to ros2-apt-source -------------------------------
+ros_sources() { grep -lsE '^[^#]*packages\.ros\.org/ros2/ubuntu' /etc/apt/sources.list /etc/apt/sources.list.d/*; }
+ros_install_run() {   # ros_install_run <label>: run tools/ros2_installation.sh, then check the sources
+    echo "::group::6. tools/ros2_installation.sh ($1)"
+    ./tools/ros2_installation.sh -d "$ROS_DISTRO" -p base -y > "/tmp/ros_$1.log" 2>&1
+    local rc=$?
+    cat "/tmp/ros_$1.log"
+    apt-get update > "/tmp/ros_$1_update.log" 2>&1
+    echo "::endgroup::"
+    check "ros2_installation.sh ($1) exits 0 (got $rc)" [ "$rc" -eq 0 ]
+    check "($1) exactly one apt source for packages.ros.org (got: $(ros_sources | tr '\n' ' '))" \
+        [ "$(ros_sources | grep -c .)" -eq 1 ]
+    check_not "($1) apt update reports no conflicting Signed-By" grep -q "Conflicting values" "/tmp/ros_$1_update.log"
+}
+# an older version of the script wrote ros2.list next to the image's ros2-apt-source
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
+    > /etc/apt/sources.list.d/ros2.list
+check "an old ros2.list reproduces the Signed-By conflict" \
+    grep -q "Conflicting values" <<<"$(apt-get update 2>&1)"
+ros_install_run old-ros2-list
+check_not "the old ros2.list is removed" [ -e /etc/apt/sources.list.d/ros2.list ]
+ros_install_run rerun
+# without ros2-apt-source the script installs it (or, if GitHub cannot be reached, writes ros2.list)
+apt-get purge -y -qq ros2-apt-source >/dev/null 2>&1
+ros_install_run no-apt-source
+
+# --- 7. uninstall purges only the leftover config of what it removes ------------------------------
+# nano has a config file (/etc/nanorc), so removing it leaves it in state rc
+apt-get install -y -qq nano >/dev/null 2>&1 && apt-get remove -y -qq nano >/dev/null 2>&1
+rc_state() { dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null | tr -d ' '; }
+check "nano is removed with its config left (state rc, got '$(rc_state nano)')" [ "$(rc_state nano)" = rc ]
+echo "::group::7. tools/uninstall.sh -y --realsense"
+./tools/uninstall.sh -y --realsense > /tmp/uninstall.log 2>&1
+cat /tmp/uninstall.log
+echo "::endgroup::"
+check "uninstall leaves an unrelated removed package's config alone (nano: '$(rc_state nano)')" \
+    [ "$(rc_state nano)" = rc ]
 
 # --- option without its value ----------------------------------------------------------
 timeout 10 ./setup_rover.sh -y -r > /tmp/run4.log 2>&1
