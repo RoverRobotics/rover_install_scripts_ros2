@@ -114,6 +114,20 @@ remove_lines() {
     done
 }
 
+# Names (extended regex, whole name) of the packages the chosen options remove, for the
+# leftover-config purge at the end: a removed package from anything else keeps its config.
+rc_patterns() {
+    local p=()
+    [ "$DO_ROS" = true ]       && p+=('ros-.*' 'ros2-apt-source' 'python3-(colcon|ros|catkin)-?.*' 'python3-vcstool')
+    [ "$DO_REALSENSE" = true ] && p+=('librealsense2.*' 'ros-[a-z]+-(lib)?realsense2.*')
+    # JetPack's own packages and CUDA; the L4T base packages (nvidia-l4t-*) are never matched
+    [ "$DO_JETPACK" = true ]   && p+=('nvidia-jetpack.*' 'cuda-.*' 'libcudnn.*' 'cudnn.*' 'libnvinfer.*' \
+                                      'libnvonnxparsers.*' 'tensorrt.*' 'nvidia-container.*' 'nsight-.*' 'vpi[0-9].*' 'libnvvpi.*')
+    [ "$DO_DOCKER" = true ]    && p+=('docker-ce.*' 'containerd\.io' 'docker-buildx-plugin' 'docker-compose-plugin')
+    local IFS='|'
+    echo "(${p[*]})"
+}
+
 #########################################################################
 #                          UNINSTALL PROCESS                            #
 #########################################################################
@@ -291,8 +305,11 @@ if [ "$DO_ROS" = true ] || [ "$DO_JETPACK" = true ] || [ "$DO_DOCKER" = true ] |
     echo ""
     print_bold "Removing packages nothing needs any more"
     sudo apt-get autoremove --purge -y
-    # config files of removed packages, and the downloaded .deb files (several GB after JetPack and ROS)
-    rc=$(dpkg -l | awk '/^rc/ {print $2}')
+    # config files left by packages removed (not purged) that belong to what was removed
+    # here, and the downloaded .deb files (several GB after JetPack and ROS). Other
+    # removed packages keep their configuration: they are not ours to purge.
+    rc=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 == "rc" {print $2}' \
+         | grep -xE "$(rc_patterns)")
     if [ -n "$rc" ]; then
         # shellcheck disable=SC2086
         sudo dpkg --purge $rc >/dev/null 2>&1 && print_green "Removed leftover config of: ${rc//$'\n'/ }"
