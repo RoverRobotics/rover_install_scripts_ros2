@@ -38,8 +38,9 @@ Options:
       --upgrade        Also run a full 'apt-get upgrade' first. Off by
                        default: on a Jetson this can pull in an L4T or
                        kernel upgrade you did not ask for.
-      --refresh-keys   Re-download the ROS keyring even if it is present.
-                       Use this if 'apt update' reports a signature error.
+      --refresh-keys   Update the ROS apt source and key (the ros2-apt-source
+                       package) even if they are present. Use this if
+                       'apt update' reports a signature error.
   -h, --help           Show this message
 
 Examples:
@@ -86,6 +87,86 @@ apt_try() {
     return 1
   fi
   return 0
+}
+
+### ---------- ROS 2 apt source helpers ----------
+# Exactly one apt source for packages.ros.org. The ROS 2 docs set it up with the
+# ros2-apt-source package (/etc/apt/sources.list.d/ros2.sources, with its own key,
+# updated when the key changes); the ros:* Docker images ship it too. Older versions
+# of this script wrote ROS_LIST with the key in ROS_KEYRING instead. Both at once make
+# every 'apt-get update' fail with "Conflicting values set for option Signed-By".
+ROS_LIST="/etc/apt/sources.list.d/ros2.list"
+ROS_KEYRING="/usr/share/keyrings/ros-archive-keyring.gpg"
+
+# apt source files for packages.ros.org/ros2 other than ROS_LIST, one per line
+other_ros_sources() {
+  grep -lsE '^[^#]*packages\.ros\.org/ros2/ubuntu' \
+    /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources \
+    | grep -vxF "$ROS_LIST"
+}
+
+# ROS_LIST is ours: drop it when another file already configures the repository
+drop_duplicate_ros_list() {
+  local others
+  others="$(other_ros_sources)"
+  if [[ -f "$ROS_LIST" && -n "$others" ]]; then
+    sudo rm -f "$ROS_LIST"
+    msg "Removed $ROS_LIST: the ROS repository is already set up in $(echo "$others" | tr '\n' ' ')"
+  fi
+  if [[ "$(echo "$others" | grep -c .)" -gt 1 ]]; then
+    warn "More than one apt source for packages.ros.org: $(echo "$others" | tr '\n' ' ')"
+    warn "apt may report 'Conflicting values set for option Signed-By'; keep only one of them."
+  fi
+}
+
+# The official ros2-apt-source package, latest release (as the ROS 2 docs install it)
+ros2_apt_source_deb() {
+  local ver deb
+  ver="$(curl -fsSL https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest \
+         | grep -F '"tag_name"' | awk -F'"' '{print $4}')"
+  [[ -n "$ver" ]] || return 1
+  deb="$(mktemp --suffix=.deb)"
+  if curl -fsSL -o "$deb" \
+       "https://github.com/ros-infrastructure/ros-apt-source/releases/download/${ver}/ros2-apt-source_${ver}.${UBUNTU_CODENAME}_all.deb" \
+     && sudo dpkg -i "$deb" >/dev/null; then
+    rm -f "$deb"
+    msg "Installed ros2-apt-source $ver (the ROS apt source and key)"
+    return 0
+  fi
+  rm -f "$deb"
+  return 1
+}
+
+# ros2-apt-source when possible; ROS_LIST only when GitHub cannot be reached, and
+# never next to another source for the same repository
+install_ros_apt_source() {
+  local others
+  others="$(other_ros_sources)"
+  if [[ -n "$others" ]]; then
+    if [[ "$REFRESH_KEYS" == true ]] && dpkg -s ros2-apt-source >/dev/null 2>&1; then
+      ros2_apt_source_deb || warn "Could not update ros2-apt-source; keeping the installed one."
+    else
+      msg "ROS apt source already set up: $(echo "$others" | tr '\n' ' ')"
+    fi
+    return 0
+  fi
+  if ros2_apt_source_deb; then
+    return 0
+  fi
+  warn "Could not install ros2-apt-source (is GitHub reachable?); writing $ROS_LIST instead."
+  if [[ ! -f "$ROS_KEYRING" || "$REFRESH_KEYS" == true ]]; then
+    msg "Installing ROS keyring..."
+    if ! sudo curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o "$ROS_KEYRING"; then
+      err "Failed to download the ROS signing key. Check your internet connection."
+      exit 1
+    fi
+  fi
+  local repo_line
+  repo_line="deb [arch=$(dpkg --print-architecture) signed-by=${ROS_KEYRING}] http://packages.ros.org/ros2/ubuntu ${UBUNTU_CODENAME} main"
+  if [[ ! -f "$ROS_LIST" ]] || ! grep -Fq "$repo_line" "$ROS_LIST"; then
+    msg "Configuring ROS APT repository..."
+    echo "$repo_line" | sudo tee "$ROS_LIST" >/dev/null
+  fi
 }
 
 ### ---------- Parse args ----------
@@ -159,6 +240,8 @@ fi
 msg "Proceeding with: ROS 2 '$DISTRO' ($INSTALL_PACKAGE) on Ubuntu '$UBUNTU_CODENAME'"
 
 ### ---------- Pre-reqs ----------
+# a ROS_LIST left by an older version of this script next to ros2-apt-source fails this update
+drop_duplicate_ros_list
 sudo apt-get update
 # apt-utils first, so debconf configures the packages below right away (no "delaying package configuration")
 sudo apt-get install -y apt-utils
@@ -184,22 +267,9 @@ else
   msg "Skipping full system upgrade (pass --upgrade to enable)."
 fi
 
-### ---------- ROS 2 APT repo & key ----------
-ROS_KEYRING="/usr/share/keyrings/ros-archive-keyring.gpg"
-if [[ ! -f "$ROS_KEYRING" || "$REFRESH_KEYS" == true ]]; then
-  msg "Installing ROS keyring..."
-  if ! sudo curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o "$ROS_KEYRING"; then
-    err "Failed to download the ROS signing key. Check your internet connection."
-    exit 1
-  fi
-fi
-
-ROS_LIST="/etc/apt/sources.list.d/ros2.list"
-REPO_LINE="deb [arch=$(dpkg --print-architecture) signed-by=${ROS_KEYRING}] http://packages.ros.org/ros2/ubuntu ${UBUNTU_CODENAME} main"
-if [[ ! -f "$ROS_LIST" ]] || ! grep -Fq "$REPO_LINE" "$ROS_LIST"; then
-  msg "Configuring ROS APT repository..."
-  echo "$REPO_LINE" | sudo tee "$ROS_LIST" >/dev/null
-fi
+### ---------- ROS 2 APT source ----------
+install_ros_apt_source
+drop_duplicate_ros_list
 
 if ! sudo apt-get update; then
   err "'apt-get update' failed."

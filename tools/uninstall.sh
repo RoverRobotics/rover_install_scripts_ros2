@@ -246,7 +246,8 @@ if [ "$DO_ROS" = true ]; then
             sudo apt-get purge -y "ros-$d-*"
             remove_lines "$HOME/.bashrc" "source /opt/ros/$d/setup.bash"
         done
-        for p in ros-dev-tools python3-colcon-common-extensions python3-colcon-clean python3-rosdep python3-vcstool; do
+        for p in ros-dev-tools python3-colcon-common-extensions python3-colcon-clean python3-rosdep python3-vcstool \
+                 ros2-apt-source; do
             dpkg -s "$p" >/dev/null 2>&1 && sudo apt-get purge -y "$p"
         done
         remove_lines "$HOME/.bashrc" "source /usr/share/colcon_argcomplete/hook/colcon-argcomplete.bash"
