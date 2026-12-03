@@ -7,7 +7,7 @@
 #                from the same templates in files/, so the two scripts  #
 #                never disagree. Files already identical are left as    #
 #                they are.                                              #
-# Target       : Jetson L4T R36.x, kernel 5.15.x-tegra or 6.8.x-tegra   #
+# Target       : Jetson L4T R36.x (builds gs_usb) or JetPack 7 (in-tree) #
 # Adapter      : gs_usb family (VID 1d50 / PID 606f), classic CAN only  #
 #                (candleLight / CANable / InnoMaker USB2CAN V3.3 etc.)  #
 # Usage        : ./jetson/setup_jetson_can.sh                           #
@@ -77,26 +77,28 @@ KERNEL_VERSION="$(uname -r)"
 KERNEL_MAJOR_MINOR="$(echo "$KERNEL_VERSION" | cut -d. -f1-2)"
 ok "Kernel: $KERNEL_VERSION (major.minor = $KERNEL_MAJOR_MINOR)"
 
-# Choose matching Linux source tag
-case "$KERNEL_MAJOR_MINOR" in
-  5.15) SRC_TAG="v5.15" ;;
-  6.8)  SRC_TAG="v6.8"  ;;
-  *)    fail "Unsupported kernel major.minor: $KERNEL_MAJOR_MINOR. Edit the script to add a source tag." ;;
-esac
-ok "Using Linux source tag: $SRC_TAG"
-
-KHEADERS="/lib/modules/$KERNEL_VERSION/build"
-if [[ ! -d "$KHEADERS" ]]; then
-  fail "Kernel headers not found at $KHEADERS. Install with: sudo apt install nvidia-l4t-kernel-headers"
-fi
-ok "Kernel headers present"
-
-# Check whether CAN_GS_USB is already compiled into the kernel. If so, skip build.
-if zcat /proc/config.gz 2>/dev/null | grep -qE "^CONFIG_CAN_GS_USB=(y|m)"; then
-  warn "CONFIG_CAN_GS_USB is already enabled in kernel config; skipping out-of-tree build."
+# Is gs_usb already part of this kernel (built in, or shipped as a module, as on JetPack 7)?
+# Then nothing is built, and the kernel headers and the source tag are not needed.
+KCONFIG_GS=$( (zcat /proc/config.gz 2>/dev/null || cat "/boot/config-$KERNEL_VERSION" 2>/dev/null) \
+  | grep -E "^CONFIG_CAN_GS_USB=(y|m)" || true)
+if [[ -n "$KCONFIG_GS" ]] || [[ "$(modinfo -n gs_usb 2>/dev/null)" == /lib/modules/"$KERNEL_VERSION"/kernel/* ]]; then
+  ok "gs_usb is part of this kernel${KCONFIG_GS:+ ($KCONFIG_GS)}; skipping the out-of-tree build"
   SKIP_BUILD=1
 else
   SKIP_BUILD=0
+  # Choose matching Linux source tag
+  case "$KERNEL_MAJOR_MINOR" in
+    5.15) SRC_TAG="v5.15" ;;
+    6.8)  SRC_TAG="v6.8"  ;;
+    *)    fail "Unsupported kernel major.minor: $KERNEL_MAJOR_MINOR. Edit the script to add a source tag." ;;
+  esac
+  ok "Using Linux source tag: $SRC_TAG"
+
+  KHEADERS="/lib/modules/$KERNEL_VERSION/build"
+  if [[ ! -d "$KHEADERS" ]]; then
+    fail "Kernel headers not found at $KHEADERS. Install with: sudo apt install nvidia-l4t-kernel-headers"
+  fi
+  ok "Kernel headers present"
 fi
 
 # Ask for sudo once so the rest of the script doesn't interrupt
