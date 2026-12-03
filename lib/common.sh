@@ -204,14 +204,14 @@ ask_yes_no() {
 # Clone, or update in place. Plain `git clone` fails when the dir exists.
 clone_or_update() {
     local url="$1"
-    local branch="$2"     # may be empty for the repo default
+    local branch="$2"     # a branch or a tag; may be empty for the repo default
     local dest="$3"
     local name
     name="$(basename "$dest")"
 
     if [ -d "$dest/.git" ]; then
         print_italic "  $name already present, updating"
-        run_with_progress "Fetching $name" 20 git -C "$dest" fetch --all --prune
+        run_with_progress "Fetching $name" 20 git -C "$dest" fetch --all --prune --tags
 
         # patch_* below edits tracked files, so --ff-only would refuse and the robot
         # would silently keep old code. Shelve, fast-forward, restore.
@@ -227,15 +227,25 @@ clone_or_update() {
             fi
         fi
 
-        if [ -n "$branch" ]; then
-            git -C "$dest" checkout "$branch" >/dev/null 2>&1
-        fi
-
-        if git -C "$dest" pull --ff-only >/dev/null 2>&1; then
-            print_green "  Updated $name"
+        if [ -n "$branch" ] && git -C "$dest" rev-parse -q --verify "refs/tags/$branch" >/dev/null; then
+            # a pinned tag: check it out, there is nothing to pull
+            if git -C "$dest" checkout -q "$branch" >/dev/null 2>&1; then
+                print_green "  $name at $branch"
+            else
+                print_red "  Could not check out $branch in $name: it keeps the code already on disk"
+                print_red "    inspect with: git -C $dest status"
+            fi
         else
-            print_red "  Could not fast-forward $name: it keeps the code already on disk"
-            print_red "    inspect with: git -C $dest status"
+            if [ -n "$branch" ]; then
+                git -C "$dest" checkout "$branch" >/dev/null 2>&1
+            fi
+
+            if git -C "$dest" pull --ff-only >/dev/null 2>&1; then
+                print_green "  Updated $name"
+            else
+                print_red "  Could not fast-forward $name: it keeps the code already on disk"
+                print_red "    inspect with: git -C $dest status"
+            fi
         fi
 
         if [ "$stashed" -eq 1 ]; then

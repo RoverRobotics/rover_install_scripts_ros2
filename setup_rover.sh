@@ -17,8 +17,17 @@ ROVER_REPO=https://github.com/RoverRobotics/roverrobotics_ros2.git
 IMU_REPO=https://github.com/ssharma0704/bno055.git
 IMU_BRANCH=fix-startup-race   # flynneva/bno055 + startup retry; upstream PR flynneva/bno055#85
 RPLIDAR_REPO=https://github.com/Slamtec/rplidar_ros.git
-REALSENSE_ROS_REPO=https://github.com/IntelRealSense/realsense-ros.git
-REALSENSE_ROS_BRANCH=ros2-master
+
+# Pinned RealSense versions: a moving branch (master, ros2-master) changes under a robot
+# between two installs. Raise both together: realsense-ros 4.X.Y needs librealsense 2.X.
+# The SDK is built from this tag on a Jetson (Intel's libuvc_installation.sh and the source it
+# downloads); x86 uses the packages from apt. realsense-ros is built from its tag only where
+# apt has no realsense2-camera (a Jetson).
+LIBREALSENSE_REPO=https://github.com/realsenseai/librealsense
+LIBREALSENSE_VERSION=v2.59.2     # commit e535e2445cfd00c31f67761ec13e0f99cb31c2dc
+REALSENSE_ROS_REPO=https://github.com/realsenseai/realsense-ros.git
+REALSENSE_ROS_VERSION=4.59.2     # commit 960306819f45006ca3f903aa046bed32c509679a
+
 WORKSPACE_NAME=rover_workspace
 WORKSPACE_DIR="$HOME/$WORKSPACE_NAME"
 ROVER_ROS2_DIR="$WORKSPACE_DIR/src/roverrobotics_ros2"

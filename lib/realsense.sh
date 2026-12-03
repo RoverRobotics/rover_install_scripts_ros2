@@ -84,10 +84,24 @@ install_librealsense() {
             print_yellow "  CUDA not found, building without it"
         fi
 
+        # the pinned release (LIBREALSENSE_VERSION in setup_rover.sh), not master
         cd "$HOME" || return 1
         wget -qO libuvc_installation.sh \
-            https://github.com/IntelRealSense/librealsense/raw/master/scripts/libuvc_installation.sh || {
-            print_red "  Could not download libuvc_installation.sh"; return 1; }
+            "$LIBREALSENSE_REPO/raw/$LIBREALSENSE_VERSION/scripts/libuvc_installation.sh" || {
+            print_red "  Could not download libuvc_installation.sh ($LIBREALSENSE_VERSION)"; return 1; }
+
+        # Intel's script builds whatever master is that day (it downloads master.zip), even
+        # from a release tag; build the same release instead. Unpinned is no fallback.
+        local rs_src="librealsense-${LIBREALSENSE_VERSION#v}"
+        sed -i -e "s|^wget .*/archive/master\\.zip\$|wget -O master.zip $LIBREALSENSE_REPO/archive/refs/tags/$LIBREALSENSE_VERSION.zip|" \
+               -e "s|librealsense-master|$rs_src|" libuvc_installation.sh
+        if ! grep -q "/archive/refs/tags/$LIBREALSENSE_VERSION\.zip\$" libuvc_installation.sh || \
+           grep -qE 'archive/master|librealsense-master' libuvc_installation.sh; then
+            print_red "  Could not pin the librealsense source to $LIBREALSENSE_VERSION in"
+            print_red "  libuvc_installation.sh; upstream may have changed"
+            return 1
+        fi
+        print_italic "  librealsense $LIBREALSENSE_VERSION"
 
         sed -i "s|cmake \\.\\./.*|cmake ../ -DFORCE_LIBUVC=true -DCMAKE_BUILD_TYPE=release -DBUILD_EXAMPLES=true -DBUILD_GRAPHICAL_EXAMPLES=true -DBUILD_WITH_CUDA=$cuda|" \
             libuvc_installation.sh
@@ -180,7 +194,7 @@ install_realsense_ros() {
 
     print_italic "  building realsense-ros in the workspace"
     mkdir -p "$WORKSPACE_DIR/src"
-    clone_or_update "$REALSENSE_ROS_REPO" "$REALSENSE_ROS_BRANCH" \
+    clone_or_update "$REALSENSE_ROS_REPO" "$REALSENSE_ROS_VERSION" \
                     "$WORKSPACE_DIR/src/realsense-ros"
 
     # A workspace build leaves the messages out of /opt, so anything that loads
