@@ -91,8 +91,10 @@ rover looks dead on the bus.
 ./jetson/setup_jetson_can.sh
 ```
 
-This builds `gs_usb` against the running kernel, installs the udev rule, and
-sets up `can.service`. For a PS4/PS5 controller, `./jetson/setup_jetson_gamepad.sh` does
+This builds `gs_usb` against the running kernel, then installs the same CAN files
+as `setup_rover.sh` (the `rovercan` udev rule, `enablecan`, `can.service`,
+`can-watchdog` and `can-selftest`, from the same templates), so the two never
+disagree; files that are already installed that way are left alone. For a PS4/PS5 controller, `./jetson/setup_jetson_gamepad.sh` does
 the same for the pad driver. Neither needs a reflash.
 
 If you are building a base image from scratch and want the drivers inside the

@@ -27,8 +27,8 @@ ROVER_ROS2_DIR="$WORKSPACE_DIR/src/roverrobotics_ros2"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASEDIR="$SCRIPT_DIR"
 
-# The installer's steps live in lib/, one file per topic. Sourcing only defines functions;
-# nothing runs until the code below calls them.
+# The installer's steps live in lib/, one file per topic. Sourcing only defines functions (and
+# lib/can.sh's CAN settings); nothing runs until the code below calls them.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib/common.sh
 source "$BASEDIR/lib/common.sh"
@@ -51,16 +51,8 @@ source "$BASEDIR/lib/gps.sh"
 # shellcheck source=lib/realsense.sh
 source "$BASEDIR/lib/realsense.sh"
 
-CAN_IFACE=rovercan   # stable udev name; canN is not stable across boots
-# the CAN_* values are read by the files/ templates through render_template
-# shellcheck disable=SC2034
-CAN_VID=1d50         # gs_usb: CANable / candleLight / InnoMaker USB2CAN V3.3
-# shellcheck disable=SC2034
-CAN_PID=606f
-# shellcheck disable=SC2034
-CAN_BITRATE=500000
-# shellcheck disable=SC2034
-CAN_DBITRATE=2000000
+# The CAN settings (CAN_IFACE rovercan, adapter VID:PID, bitrates) are at the top of lib/can.sh,
+# shared with jetson/setup_jetson_can.sh.
 
 #########################################################################
 #                          HELPER FUNCTIONS                             #

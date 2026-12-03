@@ -1,10 +1,12 @@
 #!/bin/bash
 #########################################################################
 # Script Name  : Jetson USB-CAN Setup                                   #
-# Description  : Builds gs_usb kernel module, installs udev rule for    #
-#                stable naming (rovercan), writes /usr/sbin/enablecan   #
-#                and /etc/systemd/system/can.service, enables the       #
-#                service so rovercan comes up at every boot.            #
+# Description  : Builds gs_usb kernel module, then installs the CAN     #
+#                files setup_rover.sh installs (rovercan udev rule,     #
+#                enablecan, can.service, can-watchdog, can-selftest)    #
+#                from the same templates in files/, so the two scripts  #
+#                never disagree. Files already identical are left as    #
+#                they are.                                              #
 # Target       : Jetson L4T R36.x, kernel 5.15.x-tegra or 6.8.x-tegra   #
 # Adapter      : gs_usb family (VID 1d50 / PID 606f), classic CAN only  #
 #                (candleLight / CANable / InnoMaker USB2CAN V3.3 etc.)  #
@@ -20,25 +22,24 @@ set -euo pipefail
 #########################################################################
 
 BUILD_DIR="$HOME/gs_usb_build"
-BITRATE=500000
-IFACE_NAME="rovercan"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"     # this script lives in jetson/
-UDEV_RULE_DEST="/etc/udev/rules.d/99-can-usb.rules"
 
-# Look for the repo-sourced udev rule in a few plausible locations.
-# If none are found, the script falls back to writing the rule inline - so
-# you can run this on a fresh Jetson with only the script itself present.
-UDEV_RULE_SRC=""
-for candidate in \
-  "$REPO_DIR/udev/99-can-usb.rules" \
-  "$HOME/rover_install_scripts_ros2/udev/99-can-usb.rules" \
-  "/home/rover/rover_install_scripts_ros2/udev/99-can-usb.rules"; do
-  if [[ -f "$candidate" ]]; then
-    UDEV_RULE_SRC="$candidate"
-    break
-  fi
-done
+# The udev rule, enablecan and can.service come from the installer's templates (files/) and
+# the CAN settings (interface name, adapter VID:PID, bitrate) from lib/can.sh, so this script
+# installs exactly what setup_rover.sh installs. Both need the rest of the repository.
+if [[ ! -f "$REPO_DIR/lib/can.sh" || ! -f "$REPO_DIR/lib/common.sh" || ! -d "$REPO_DIR/files" ]]; then
+  echo "This script needs the rest of the rover_install_scripts_ros2 repository (lib/ and files/)." >&2
+  echo "Run it from a clone: git clone https://github.com/RoverRobotics/rover_install_scripts_ros2.git" >&2
+  exit 1
+fi
+BASEDIR="$REPO_DIR"     # read by render_template
+IS_TEGRA=true           # read by create_can_service: pins gs_usb at boot on L4T
+# shellcheck source-path=SCRIPTDIR/..
+# shellcheck source=lib/common.sh
+source "$REPO_DIR/lib/common.sh"
+# shellcheck source=lib/can.sh
+source "$REPO_DIR/lib/can.sh"
 
 #########################################################################
 #                          HELPER FUNCTIONS                             #
@@ -98,12 +99,6 @@ else
   SKIP_BUILD=0
 fi
 
-if [[ -n "$UDEV_RULE_SRC" ]]; then
-  ok "udev rule source found at $UDEV_RULE_SRC"
-else
-  warn "No repo udev rule found; will write rule inline"
-fi
-
 # Ask for sudo once so the rest of the script doesn't interrupt
 info "This script needs sudo for module install, udev rule install, and systemd setup."
 sudo -v
@@ -116,7 +111,7 @@ trap 'kill $SUDO_KEEPALIVE_PID 2>/dev/null || true' EXIT
 #########################################################################
 
 if [[ $SKIP_BUILD -eq 0 ]]; then
-  info "Step 1/5 - Build gs_usb.ko"
+  info "Step 1/3 - Build gs_usb.ko"
 
   mkdir -p "$BUILD_DIR"
   cd "$BUILD_DIR"
@@ -163,7 +158,7 @@ EOF
   sudo depmod -a
   ok "Module installed"
 else
-  info "Step 1/5 - skipping build (driver in-tree)"
+  info "Step 1/3 - skipping build (driver in-tree)"
 fi
 
 info "Loading gs_usb module"
@@ -175,109 +170,42 @@ else
 fi
 
 #########################################################################
-#                    STEP 2 - INSTALL udev RULE                         #
+#        STEP 2 - INSTALL THE CAN FILES (same as setup_rover.sh)        #
 #########################################################################
 
-info "Step 2/5 - Install udev rule for stable name $IFACE_NAME"
+info "Step 2/3 - Install the udev rule ($CAN_IFACE), enablecan and can.service"
 
-if [[ -n "$UDEV_RULE_SRC" ]]; then
-  sudo cp "$UDEV_RULE_SRC" "$UDEV_RULE_DEST"
-else
-  sudo tee "$UDEV_RULE_DEST" > /dev/null <<'EOF'
-# Renames the gs_usb CAN adapter (VID 1d50 / PID 606f - candleLight family) to
-# stable name rovercan so enablecan does not depend on canX probe order.
-# Filename 99-* runs after 80-net-setup-link.rules, so this NAME= wins over the
-# default canN name (same rule as udev/99-can-usb.rules).
-SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", NAME="rovercan"
-EOF
+# gs_usb is not always autoloaded on L4T, so pin it at boot (setup_rover.sh does the same)
+if ! render_template etc/modules-load.d/gs_usb.conf | cmp -s - /etc/modules-load.d/gs_usb.conf; then
+  render_template etc/modules-load.d/gs_usb.conf | sudo tee /etc/modules-load.d/gs_usb.conf >/dev/null
+  ok "gs_usb is loaded at every boot (/etc/modules-load.d/gs_usb.conf)"
 fi
-sudo chmod 644 "$UDEV_RULE_DEST"
-sudo udevadm control --reload-rules
-ok "Rule installed at $UDEV_RULE_DEST"
 
-# Apply the rename to whatever gs_usb interface is currently present (if any).
-# On a fresh plug-in after reboot, udev handles this automatically; here we
-# just cover the case where the adapter is already plugged in.
-CURRENT_GS_USB_IFACE=""
-for i in 0 1 2 3 4 5 6 7; do
-  if [[ -L "/sys/class/net/can$i/device/driver" ]]; then
-    drv="$(basename "$(readlink "/sys/class/net/can$i/device/driver")")"
-    if [[ "$drv" == "gs_usb" ]]; then
-      CURRENT_GS_USB_IFACE="can$i"
-      break
-    fi
+# Never write a second, different copy: the files come from the installer's templates, and
+# when they are already installed exactly so (setup_rover.sh ran first) they are left alone.
+if can_files_installed >/dev/null; then
+  ok "Already installed, the same as setup_rover.sh installs them; not rewriting them"
+  sudo systemctl enable can.service >/dev/null 2>&1 || true
+  sudo systemctl restart can.service || warn "can.service did not start cleanly - check 'journalctl -u can.service'"
+else
+  echo "  New, or different from the installer's version (replaced):"
+  can_files_installed | sed 's/^/    /' || true
+  # create_can_service is the installer's own step (lib/can.sh): udev rule and live rename,
+  # enablecan, can.service, can-watchdog, can-selftest, then it enables and starts them.
+  # It reports nothing itself; the check below does.
+  create_can_service >/dev/null 2>&1 || true
+  if missing="$(can_files_installed)"; then
+    ok "Installed the CAN files (bitrate $CAN_BITRATE, interface $CAN_IFACE)"
+  else
+    fail "Could not install: $(echo "$missing" | tr '\n' ' ')"
   fi
-done
-
-if [[ -n "$CURRENT_GS_USB_IFACE" ]]; then
-  info "Found live gs_usb interface at $CURRENT_GS_USB_IFACE; renaming to $IFACE_NAME"
-  sudo ip link set "$CURRENT_GS_USB_IFACE" down 2>/dev/null || true
-  sudo ip link set "$CURRENT_GS_USB_IFACE" name "$IFACE_NAME" \
-    || warn "Could not rename live interface (will take effect on next plug-in / reboot)"
-elif ip link show "$IFACE_NAME" &>/dev/null; then
-  ok "$IFACE_NAME already present"
-else
-  warn "No gs_usb adapter currently plugged in. Rule is installed; plug in the adapter (or reboot) to trigger the rename."
 fi
 
 #########################################################################
-#               STEP 3 - INSTALL /usr/sbin/enablecan                    #
+#                     STEP 3 - CHECK can.service                        #
 #########################################################################
 
-info "Step 3/5 - Install /usr/sbin/enablecan"
-
-sudo tee /usr/sbin/enablecan > /dev/null <<EOF
-#!/bin/bash
-set -e
-IFACE=$IFACE_NAME
-for i in {1..30}; do
-  ip link show "\$IFACE" &>/dev/null && break
-  sleep 0.5
-done
-if ! ip link show "\$IFACE" &>/dev/null; then
-  echo "enablecan: \$IFACE not found after 15s" >&2
-  exit 1
-fi
-ip link set "\$IFACE" down 2>/dev/null || true
-ip link set "\$IFACE" type can bitrate $BITRATE
-ip link set "\$IFACE" up
-EOF
-sudo chmod +x /usr/sbin/enablecan
-ok "enablecan installed (bitrate=$BITRATE, iface=$IFACE_NAME)"
-
-#########################################################################
-#          STEP 4 - INSTALL /etc/systemd/system/can.service             #
-#########################################################################
-
-info "Step 4/5 - Install can.service unit"
-
-sudo tee /etc/systemd/system/can.service > /dev/null <<'EOF'
-[Unit]
-Description=Bring up CAN interface
-After=network.target
-Wants=network.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/sbin/enablecan
-RemainAfterExit=true
-TimeoutStartSec=45
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-EOF
-ok "can.service installed"
-
-#########################################################################
-#                STEP 5 - RELOAD, ENABLE, AND START                     #
-#########################################################################
-
-info "Step 5/5 - Enable and start can.service"
-
-sudo systemctl daemon-reload
-sudo systemctl enable can.service
-sudo systemctl restart can.service || warn "can.service did not start cleanly - check 'journalctl -u can.service'"
+info "Step 3/3 - Check can.service"
 
 sleep 1
 if systemctl is-active --quiet can.service; then
@@ -294,23 +222,24 @@ info "Summary"
 
 echo
 echo "  Interface state:"
-ip -br link show "$IFACE_NAME" 2>/dev/null | sed 's/^/    /' \
-  || echo "    $IFACE_NAME not present yet (plug in adapter or reboot)"
+ip -br link show "$CAN_IFACE" 2>/dev/null | sed 's/^/    /' \
+  || echo "    $CAN_IFACE not present yet (plug in adapter or reboot)"
 
 echo
-echo "  Files installed:"
-echo "    $UDEV_RULE_DEST"
-echo "    /usr/sbin/enablecan"
-echo "    /etc/systemd/system/can.service"
-echo "    /lib/modules/$KERNEL_VERSION/updates/gs_usb.ko"
+echo "  Files installed (the same as setup_rover.sh installs):"
+for f in "${CAN_FILES[@]}" etc/modules-load.d/gs_usb.conf; do
+  echo "    /$f"
+done
+[[ $SKIP_BUILD -eq 0 ]] && echo "    /lib/modules/$KERNEL_VERSION/updates/gs_usb.ko"
 
 echo
 echo "  Next steps:"
 echo "    - If the adapter is plugged in and you see 'UP,LOWER_UP', you're done."
 echo "    - If you see 'DOWN' or the interface is missing, unplug/replug the adapter"
 echo "      and run: sudo systemctl restart can.service"
+echo "    - If the link is UP but nothing answers: sudo can-selftest"
 echo "    - Reboot to verify the setup survives a full boot cycle."
-echo "    - Update your ROS config's device_port to: $IFACE_NAME"
+echo "    - Update your ROS config's device_port to: $CAN_IFACE (setup_rover.sh does this)"
 echo
 
 ok "Setup complete."
