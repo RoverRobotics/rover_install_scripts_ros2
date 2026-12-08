@@ -83,7 +83,9 @@ in an L4T or kernel update you did not ask for.
 Raspberry Pi already ship the `gs_usb` module in the stock Ubuntu kernel and
 autoload it when the adapter is plugged in, so there is nothing to do.
 
-The JetPack 6 kernel does **not** ship `gs_usb` (JetPack 7's does). Without it the USB-CAN adapter
+The stock Jetson kernels do **not** ship `gs_usb`: not JetPack 6, and not JetPack 7 either (checked on
+JetPack 7.2.1, L4T 39.2.1, on an Orin). A custom kernel may have it built in; the script below checks
+with `modinfo gs_usb` and builds nothing then. Without it the USB-CAN adapter
 enumerates as a USB device but never produces a CAN network interface, so the
 rover looks dead on the bus.
 

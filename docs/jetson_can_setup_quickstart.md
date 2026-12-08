@@ -7,7 +7,7 @@ candleLight-family adapter (USB ID `1d50:606f`), VESC on classic CAN at 500 kbps
 
 ```bash
 uname -r                                   # 5.15.x-tegra
-zcat /proc/config.gz | grep CAN_GS_USB     # "not set" -> build needed; =m or =y (JetPack 7) -> go to step 4
+zcat /proc/config.gz | grep CAN_GS_USB     # "not set" -> build needed (stock JetPack 6 and 7); =m or =y -> go to step 4
 ls /lib/modules/$(uname -r)/build          # headers must exist; else apt install nvidia-l4t-kernel-headers
 ```
 

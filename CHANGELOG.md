@@ -12,8 +12,8 @@ command or option you use may have changed.
   (`files/`, with the CAN settings in `lib/can.sh`), including `can-watchdog` and
   `can-selftest`, and leaves them alone when they are already installed that way.
   The two Jetson CAN guides in `docs/` now use it instead of older copies of those files.
-- `jetson/setup_jetson_can.sh` stopped on JetPack 7 with "Kernel headers not found", although
-  `gs_usb` ships with that kernel and nothing has to be built.
+- `jetson/setup_jetson_can.sh` stopped with "Kernel headers not found" on a Jetson whose kernel
+  already has `gs_usb` (a custom kernel), where nothing has to be built.
 - `tools/ros2_installation.sh` wrote `/etc/apt/sources.list.d/ros2.list` even where the
   official `ros2-apt-source` package (the ROS 2 docs' method, and in the `ros:*` Docker images)
   already set up the ROS apt source, and every `apt-get update` then failed with
