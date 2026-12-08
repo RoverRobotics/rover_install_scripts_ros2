@@ -7,7 +7,8 @@
 #                from the same templates in files/, so the two scripts  #
 #                never disagree. Files already identical are left as    #
 #                they are.                                              #
-# Target       : Jetson L4T R36.x (builds gs_usb) or JetPack 7 (in-tree) #
+# Target       : Jetson JetPack 6 or 7; builds gs_usb unless the kernel  #
+#                already has it (stock kernels do not)                  #
 # Adapter      : gs_usb family (VID 1d50 / PID 606f), classic CAN only  #
 #                (candleLight / CANable / InnoMaker USB2CAN V3.3 etc.)  #
 # Usage        : ./jetson/setup_jetson_can.sh                           #
@@ -77,7 +78,7 @@ KERNEL_VERSION="$(uname -r)"
 KERNEL_MAJOR_MINOR="$(echo "$KERNEL_VERSION" | cut -d. -f1-2)"
 ok "Kernel: $KERNEL_VERSION (major.minor = $KERNEL_MAJOR_MINOR)"
 
-# Is gs_usb already part of this kernel (built in, or shipped as a module, as on JetPack 7)?
+# Is gs_usb already part of this kernel (built in, or a module, as in a custom kernel)?
 # Then nothing is built, and the kernel headers and the source tag are not needed.
 KCONFIG_GS=$( (zcat /proc/config.gz 2>/dev/null || cat "/boot/config-$KERNEL_VERSION" 2>/dev/null) \
   | grep -E "^CONFIG_CAN_GS_USB=(y|m)" || true)

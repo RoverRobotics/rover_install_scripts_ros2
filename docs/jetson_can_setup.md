@@ -105,7 +105,7 @@ You should see exactly this:
 
 This confirms the driver is missing and we need to build it. If the output instead
 says `CONFIG_CAN_GS_USB=y` or `=m`, the driver is already in the system and you can
-skip to **Step 6**. This is the case on JetPack 7.
+skip to **Step 6**. The stock JetPack 6 and JetPack 7 kernels do not have it; a custom kernel may.
 
 Also verify the Linux kernel headers are installed (we need them to build the driver):
 
