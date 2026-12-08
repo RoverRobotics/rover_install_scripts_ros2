@@ -12,7 +12,7 @@ With no options the script is fully interactive (whiptail menus when
 available, plain prompts otherwise).
 
 Options:
-  -r, --robot TYPE     mini_2wd | mini | miti_65 | miti | zero | pro | max | mega
+  -r, --robot TYPE     mini | miti | zero | pro | max | mega
   -w, --max-wheel IN   MAX wheel size in inches: 13 | 15
                        (MAX only; selects the config and URDF)
   -g, --gamepad PAD    ps4 | ps5. Which controller the teleop launch uses.

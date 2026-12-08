@@ -75,7 +75,7 @@ apt_try() {
   local failed=()
   local p
   for p in "$@"; do
-    if sudo apt-get install -y "$p" >/dev/null 2>&1; then
+    if apt_get install -y "$p" >/dev/null 2>&1; then
       msg "  $p"
     else
       warn "  $p (failed)"
@@ -98,11 +98,23 @@ apt_try() {
 ROS_LIST="/etc/apt/sources.list.d/ros2.list"
 ROS_KEYRING="/usr/share/keyrings/ros-archive-keyring.gpg"
 
-# apt source files for packages.ros.org/ros2 other than ROS_LIST, one per line
+# Working apt sources for packages.ros.org/ros2 other than ROS_LIST, one file per line:
+# enabled, for packages (not only deb-src), and for this Ubuntu release
 other_ros_sources() {
-  grep -lsE '^[^#]*packages\.ros\.org/ros2/ubuntu' \
-    /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources \
-    | grep -vxF "$ROS_LIST"
+  local f
+  for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+    [[ -f "$f" && "$f" != "$ROS_LIST" ]] || continue
+    grep -qE "^[[:space:]]*deb[[:space:]].*packages\.ros\.org/ros2/ubuntu/?[[:space:]]+${UBUNTU_CODENAME}([[:space:]]|\$)" "$f" && echo "$f"
+  done
+  for f in /etc/apt/sources.list.d/*.sources; do
+    [[ -f "$f" ]] || continue
+    awk -v rel="$UBUNTU_CODENAME" 'BEGIN { RS=""; IGNORECASE=1 }
+      { t = "\n" tolower($0) "\n"; gsub(/\n#[^\n]*/, "", t) }
+      t ~ /packages\.ros\.org\/ros2\/ubuntu/ && t ~ /\ntypes:([^\n]*[ \t])?deb[ \t\n]/ &&
+      t ~ ("\nsuites:([^\n]*[ \t])?" rel "[ \t\n]") && t !~ /\nenabled:[ \t]*(no|false|0)/ { found = 1 }
+      END { exit !found }' "$f" && echo "$f"
+  done
+  return 0
 }
 
 # ROS_LIST is ours: drop it when another file already configures the repository
@@ -137,6 +149,14 @@ ros2_apt_source_deb() {
   return 1
 }
 
+fetch_ros_key() {
+  msg "Installing ROS keyring..."
+  if ! sudo curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o "$ROS_KEYRING"; then
+    err "Failed to download the ROS signing key. Check your internet connection."
+    exit 1
+  fi
+}
+
 # ros2-apt-source when possible; ROS_LIST only when GitHub cannot be reached, and
 # never next to another source for the same repository
 install_ros_apt_source() {
@@ -145,21 +165,22 @@ install_ros_apt_source() {
   if [[ -n "$others" ]]; then
     if [[ "$REFRESH_KEYS" == true ]] && dpkg -s ros2-apt-source >/dev/null 2>&1; then
       ros2_apt_source_deb || warn "Could not update ros2-apt-source; keeping the installed one."
+    elif [[ "$REFRESH_KEYS" == true ]] && echo "$others" | tr '\n' '\0' | xargs -0 grep -qsF "$ROS_KEYRING"; then
+      fetch_ros_key
+    elif [[ "$REFRESH_KEYS" == true ]]; then
+      warn "The ROS apt source in $(echo "$others" | tr '\n' ' ')uses its own key, which this script does not replace."
     else
       msg "ROS apt source already set up: $(echo "$others" | tr '\n' ' ')"
     fi
     return 0
   fi
-  if ros2_apt_source_deb; then
+  # a ros2.sources the user disabled stays disabled, so check that there is a working source now
+  if ros2_apt_source_deb && [[ -n "$(other_ros_sources)" ]]; then
     return 0
   fi
-  warn "Could not install ros2-apt-source (is GitHub reachable?); writing $ROS_LIST instead."
+  warn "Could not set up ros2-apt-source (is GitHub reachable?); writing $ROS_LIST instead."
   if [[ ! -f "$ROS_KEYRING" || "$REFRESH_KEYS" == true ]]; then
-    msg "Installing ROS keyring..."
-    if ! sudo curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o "$ROS_KEYRING"; then
-      err "Failed to download the ROS signing key. Check your internet connection."
-      exit 1
-    fi
+    fetch_ros_key
   fi
   local repo_line
   repo_line="deb [arch=$(dpkg --print-architecture) signed-by=${ROS_KEYRING}] http://packages.ros.org/ros2/ubuntu ${UBUNTU_CODENAME} main"
@@ -190,6 +211,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# sudo drops DEBIAN_FRONTEND, so pass it on explicitly
+apt_get() { sudo env ${DEBIAN_FRONTEND:+DEBIAN_FRONTEND="$DEBIAN_FRONTEND"} apt-get "$@"; }
+
 ### ---------- Detect OS ----------
 # /etc/os-release, not lsb_release. That binary lives in lsb-release, which
 # this script installs further down.
@@ -213,7 +237,7 @@ if [[ -z "$DISTRO" ]]; then
   echo "  [2] Jazzy  (Ubuntu 24.04 noble)"
   read -r DISTRO
 fi
-DISTRO="$(map_distro "$DISTRO")"
+DISTRO="$(map_distro "$DISTRO")" || exit 1
 
 if [[ -z "$PACKAGE" ]]; then
   echo "Choose package set:"
@@ -221,7 +245,7 @@ if [[ -z "$PACKAGE" ]]; then
   echo "  [2] base (ros-base)"
   read -r PACKAGE
 fi
-INSTALL_PACKAGE="$(map_package "$PACKAGE")"
+INSTALL_PACKAGE="$(map_package "$PACKAGE")" || exit 1
 
 ### ---------- OS guard ----------
 case "$DISTRO" in
@@ -242,10 +266,10 @@ msg "Proceeding with: ROS 2 '$DISTRO' ($INSTALL_PACKAGE) on Ubuntu '$UBUNTU_CODE
 ### ---------- Pre-reqs ----------
 # a ROS_LIST left by an older version of this script next to ros2-apt-source fails this update
 drop_duplicate_ros_list
-sudo apt-get update
+apt_get update
 # apt-utils first, so debconf configures the packages below right away (no "delaying package configuration")
-sudo apt-get install -y apt-utils
-sudo apt-get install -y curl gnupg2 lsb-release software-properties-common build-essential locales
+apt_get install -y apt-utils
+apt_get install -y curl gnupg2 lsb-release software-properties-common build-essential locales
 sudo add-apt-repository -y universe
 
 ### ---------- Locale ----------
@@ -261,8 +285,8 @@ fi
 ### ---------- Optional full upgrade ----------
 if [[ "$DO_UPGRADE" == true ]]; then
   msg "Running full system upgrade (--upgrade)..."
-  sudo apt-get update
-  sudo apt-get -y upgrade
+  apt_get update
+  apt_get -y upgrade
 else
   msg "Skipping full system upgrade (pass --upgrade to enable)."
 fi
@@ -271,7 +295,7 @@ fi
 install_ros_apt_source
 drop_duplicate_ros_list
 
-if ! sudo apt-get update; then
+if ! apt_get update; then
   err "'apt-get update' failed."
   err "If the error mentions an expired or invalid signature, re-run with --refresh-keys."
   exit 1
@@ -280,7 +304,7 @@ fi
 ### ---------- Install ROS 2 ----------
 PKG_NAME="ros-${DISTRO}-${INSTALL_PACKAGE}"
 msg "Installing ${PKG_NAME} ..."
-if ! sudo apt-get install -y "${PKG_NAME}"; then
+if ! apt_get install -y "${PKG_NAME}"; then
   err "Failed to install ${PKG_NAME}."
   err "Check that '${UBUNTU_CODENAME}' actually has packages for ROS 2 '${DISTRO}'."
   exit 1
@@ -309,6 +333,8 @@ BASHRC="$HOME/.bashrc"
 ROS_SOURCE_LINE="source /opt/ros/${DISTRO}/setup.bash"
 COLCON_SOURCE_LINE="source /usr/share/colcon_argcomplete/hook/colcon-argcomplete.bash"
 
+# a last line without a newline would be joined to the line appended here
+if [[ -s "$BASHRC" && -n "$(tail -c1 "$BASHRC")" ]]; then echo >> "$BASHRC"; fi
 if ! grep -Fq "$ROS_SOURCE_LINE" "$BASHRC"; then
   echo "$ROS_SOURCE_LINE" >> "$BASHRC"
   msg "Appended to ~/.bashrc: $ROS_SOURCE_LINE"

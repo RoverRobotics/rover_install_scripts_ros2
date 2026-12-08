@@ -8,6 +8,7 @@ SETTLE=${IMU_SETTLE:-45}
 WAIT=${IMU_WAIT:-6}
 # consecutive failed cycles before we stop blaming software
 ATTEMPTS=${IMU_ATTEMPTS:-5}
+QUIET=${IMU_QUIET:-/run/rover-imu-watchdog.quiet}
 STATE=${IMU_STATE:-/run/rover-imu-watchdog.fails}
 FLAG=${IMU_FLAG:-/run/rover-imu-unrecoverable}
 # the flag above is in /run, which is cleared by a reboot, and so is the journal's memory
@@ -63,15 +64,28 @@ source /opt/ros/@ROS_DISTRO@/setup.bash >/dev/null 2>&1
 source @WORKSPACE_DIR@/install/setup.bash   >/dev/null 2>&1
 
 for try in 1 2; do
-    if "$PROBE" "$TOPIC" "$WAIT"; then
+    # as the node's user: Fast DDS shared memory does not deliver its messages to root
+    if runuser -u @USER@ -- "$PROBE" "$TOPIC" "$WAIT"; then
         if [ -e "$FLAG" ] || [ -e "$STATE" ]; then
             note "recovered: $TOPIC publishing again after $(cat "$STATE" 2>/dev/null || echo 0) failed cycle(s)"
         fi
-        rm -f "$STATE" "$FLAG"
+        rm -f "$STATE" "$FLAG" "$QUIET"
         exit 0
     fi
     [ "$try" = 1 ] && sleep 3
 done
+
+# restarted or stopped while the probes ran (the installer, an operator): judge the new start next time
+[ "$(systemctl show "$UNIT" -p ActiveEnterTimestampMonotonic --value)" = "$since" ] &&
+    systemctl is-active --quiet "$UNIT" || exit 0
+
+# with Zenoh a new reader sometimes hears nothing from a healthy sensor: only believe it
+# after 3 runs in a row since this start
+if [ "$RMW_IMPLEMENTATION" = rmw_zenoh_cpp ]; then
+    echo "$since" >> "$QUIET"
+    [ "$(grep -cx "$since" "$QUIET")" -ge 3 ] || exit 0
+    rm -f "$QUIET"
+fi
 
 fails=$(( $(cat "$STATE" 2>/dev/null || echo 0) + 1 ))
 echo "$fails" > "$STATE"

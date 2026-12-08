@@ -22,8 +22,8 @@ To change one part of the install, edit its file in `lib/`; `setup_rover.sh` onl
 Every pull request runs ShellCheck on the scripts, then installs a Rover Pro unattended in
 clean ROS 2 Humble and Jazzy containers and checks the result (`tests/install_test.sh`): the
 build, the udev rules and `dialout`, the launch files, a re-run with another gamepad, and a
-re-run that changes nothing. It then re-runs the installer for every other robot (Zero, Mini
-2WD, Mini, Miti, Miti 65, Mega, and the MAX with 13 and 15 inch wheels) and checks that each
+re-run that changes nothing. It then re-runs the installer for every other robot (Zero, Mini,
+Miti, Mega, and the MAX with 13 and 15 inch wheels) and checks that each
 robot's launch files load and point at a config and a URDF that exist and build. To run the same test on your computer (needs Docker):
 
 ```bash

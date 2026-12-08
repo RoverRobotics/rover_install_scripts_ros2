@@ -14,7 +14,7 @@ On a Jetson that is already running, **do not do this.** Use the scripts instead
 
 ```bash
 ./jetson/setup_jetson_can.sh        # USB-CAN
-./jetson/setup_jetson_gamepad.sh    # PS4/PS5 controller
+./jetson/setup_jetson_gamepad.sh --install   # PS4/PS5 controller
 ```
 
 They build the same drivers as out-of-tree kernel modules against the kernel already on
@@ -269,7 +269,7 @@ module) and then `setup_rover.sh` again.
 
 The controller works the same way: `setup_rover.sh` sets the pad map and udev rules but
 does not build the pad driver. If you added the gamepad options above you need nothing
-further. Otherwise run `./jetson/setup_jetson_gamepad.sh`, which builds it as a module and exits
+further. Otherwise run `./jetson/setup_jetson_gamepad.sh --install`, which builds it as a module and exits
 without doing anything if the kernel already provides it.
 
 > **Note on interface naming.** Older versions of this document told you to change `can0`

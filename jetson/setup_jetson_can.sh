@@ -103,8 +103,8 @@ fi
 
 # Ask for sudo once so the rest of the script doesn't interrupt
 info "This script needs sudo for module install, udev rule install, and systemd setup."
-sudo -v
-( while true; do sudo -v; sleep 30; done ) &
+sudo -n true 2>/dev/null || sudo -v
+( while true; do sudo -n true 2>/dev/null; sleep 30; done ) &
 SUDO_KEEPALIVE_PID=$!
 trap 'kill $SUDO_KEEPALIVE_PID 2>/dev/null || true' EXIT
 
@@ -118,9 +118,23 @@ if [[ $SKIP_BUILD -eq 0 ]]; then
   mkdir -p "$BUILD_DIR"
   cd "$BUILD_DIR"
 
+  # Rebuild if no .ko, or if the .ko's vermagic doesn't match this kernel.
+  NEED_BUILD=1
+  if [[ -f gs_usb.ko ]]; then
+    if modinfo gs_usb.ko 2>/dev/null | grep -q "vermagic:.*$KERNEL_VERSION"; then
+      NEED_BUILD=0
+      ok "Existing gs_usb.ko vermagic matches $KERNEL_VERSION; skipping rebuild"
+    fi
+  fi
+
   SRC_URL="https://raw.githubusercontent.com/torvalds/linux/$SRC_TAG/drivers/net/can/usb/gs_usb.c"
-  if [[ ! -f gs_usb.c ]]; then
-    wget -q --show-progress "$SRC_URL" -O gs_usb.c || fail "Could not download $SRC_URL"
+  # a source from another kernel version, or left by a failed download, is fetched again
+  if [[ $NEED_BUILD -eq 0 ]]; then
+    :   # nothing to build, so nothing to download: this also works without internet
+  elif [[ ! -s gs_usb.c || "$(cat source_tag 2>/dev/null)" != "$SRC_TAG" ]]; then
+    wget -q --show-progress "$SRC_URL" -O gs_usb.c.new || { rm -f gs_usb.c.new; fail "Could not download $SRC_URL"; }
+    mv gs_usb.c.new gs_usb.c
+    echo "$SRC_TAG" > source_tag
     ok "Downloaded gs_usb.c from $SRC_TAG"
   else
     ok "gs_usb.c already present; not re-downloading"
@@ -138,15 +152,6 @@ all:
 clean:
 	$(MAKE) -C $(KDIR) M=$(PWD) clean
 EOF
-
-  # Rebuild if no .ko, or if the .ko's vermagic doesn't match this kernel.
-  NEED_BUILD=1
-  if [[ -f gs_usb.ko ]]; then
-    if modinfo gs_usb.ko 2>/dev/null | grep -q "vermagic:.*$KERNEL_VERSION"; then
-      NEED_BUILD=0
-      ok "Existing gs_usb.ko vermagic matches $KERNEL_VERSION; skipping rebuild"
-    fi
-  fi
 
   if [[ $NEED_BUILD -eq 1 ]]; then
     make clean >/dev/null 2>&1 || true

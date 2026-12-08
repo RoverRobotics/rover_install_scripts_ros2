@@ -4,16 +4,18 @@
 
 # Configs ship device_port: "can0"; follow the udev rename. Local edit --
 # clone_or_update shelves it across a pull and puts it back.
+# With arguments: only those config files.
 patch_device_port() {
     local cfgdir="$ROVER_ROS2_DIR/roverrobotics_driver/config"
-    local patched=0
+    local patched=0 files=("$@")
 
     [ -d "$cfgdir" ] || return 0
 
-    # Only the CAN robots. mini_2wd / zero / pro use /dev/rover-* serial ports.
-    for f in miti_config.yaml miti_65_config.yaml mini_config.yaml \
-             mega_config.yaml max_65_config.yaml max_100_config.yaml \
-             max_130_config.yaml max_150_config.yaml; do
+    # Only the CAN robots. zero / pro use /dev/rover-* serial ports.
+    [ ${#files[@]} -gt 0 ] || files=(miti_config.yaml mini_config.yaml
+                                     mega_config.yaml max_65_config.yaml max_100_config.yaml
+                                     max_130_config.yaml max_150_config.yaml)
+    for f in "${files[@]}"; do
         [ -f "$cfgdir/$f" ] || continue
         if grep -q 'device_port: *"can0"' "$cfgdir/$f"; then
             # line-scoped, so the trailing comment is fixed too
@@ -27,6 +29,26 @@ patch_device_port() {
     else
         print_italic "  device_port already set (or no CAN configs found)"
     fi
+}
+
+# The installer's own edits go back before the driver is updated, so that only the user's edits
+# can clash with the update: a clash costs the whole file, tuned gains included.
+# patch_device_port and the pad map step make them again after the update.
+driver_configs_unpatch() {
+    local f
+    unpatched_configs=()
+    [ -d "$ROVER_ROS2_DIR/.git" ] || return 0
+    for f in "$ROVER_ROS2_DIR"/roverrobotics_driver/config/*_config.yaml; do
+        grep -qs "device_port: *\"$CAN_IFACE\"" "$f" || continue
+        # upstream's own "rovercan" is not the installer's edit
+        git -C "$ROVER_ROS2_DIR" show "HEAD:roverrobotics_driver/config/${f##*/}" 2>/dev/null |
+            grep 'device_port: *"can0"' >/dev/null || continue
+        unpatched_configs+=("${f##*/}")
+        sed -i "/device_port:/ s|\"$CAN_IFACE\"|\"can0\"|g" "$f"
+    done
+    local errors="$INSTALL_ERRORS"       # an edited map is judged later, against the map wanted now
+    restore_stock_configs >/dev/null
+    INSTALL_ERRORS="$errors"
 }
 
 # Upstream hardcodes max_150 for both URDF and config. Matching max_<digits>
@@ -93,6 +115,32 @@ patch_teleop_gamepad() {
     fi
 }
 
+# True when config file $1 is exactly as some commit of $2 had it, so not edited by the user.
+# Without git history there is nothing to compare with, and the answer is yes.
+pad_config_is() {
+    local hash
+    git -C "$ROVER_ROS2_DIR" rev-parse -q --git-dir >/dev/null 2>&1 || return 0
+    hash=$(git -C "$ROVER_ROS2_DIR" hash-object "roverrobotics_driver/config/$1") || return 0
+    git -C "$ROVER_ROS2_DIR" rev-list --objects --all -- "roverrobotics_driver/config/$2" | grep -q "^$hash"
+}
+
+# $1 has the user's own changes. Say so, and make it an install error when the user chose a map ($2)
+# but the buttons still follow the other one ($3): the emergency stop is then on another button.
+keep_edited_pad_config() {
+    local wanted other
+    wanted=$(diff "$1" "$2" | grep -c '^[<>]')
+    other=$(diff "$1" "$3" | grep -c '^[<>]')
+    if [ "$wanted" -le "$other" ] || { [ -z "$pad_map_saved" ] && [ "$pad_map_chosen" != true ]; }; then
+        print_italic "  ${1##*/} has your own changes; left as it is"
+        return
+    fi
+    print_red "  ${1##*/} has your own changes and NOT the gamepad map you chose"
+    print_red "  The emergency stop can be on another button. Copy your changes, then run:"
+    print_red "    git -C $ROVER_ROS2_DIR checkout HEAD -- roverrobotics_driver/config/${1##*/}"
+    print_red "  and this installer again."
+    INSTALL_ERRORS="${INSTALL_ERRORS}  - ${1##*/}: the gamepad map was not changed, because the file has your own changes\n"
+}
+
 apply_jp6_configs() {
     local cfgdir="$ROVER_ROS2_DIR/roverrobotics_driver/config"
 
@@ -108,6 +156,12 @@ apply_jp6_configs() {
             print_yellow "  ${pad}_controller_config_jp6.yaml not found, skipping"
             continue
         fi
+        if [ -f "$dst" ] && ! pad_config_is "${dst##*/}" "${dst##*/}" && ! pad_config_is "${dst##*/}" "${src##*/}"; then
+            git -C "$ROVER_ROS2_DIR" show "HEAD:roverrobotics_driver/config/${dst##*/}" > "$JP6_BACKUP_DIR/stock.tmp" 2>/dev/null
+            keep_edited_pad_config "$dst" "$src" "$JP6_BACKUP_DIR/stock.tmp"
+            rm -f "$JP6_BACKUP_DIR/stock.tmp"
+            continue
+        fi
         # taken once only, so a re-run cannot back up an already-patched file
         [ -f "$dst" ] && [ ! -f "$bak" ] && cp "$dst" "$bak"
         cp "$src" "$dst"
@@ -115,17 +169,26 @@ apply_jp6_configs() {
     done
 }
 
+# Undo apply_jp6_configs: only a file that holds the JetPack 6 map is changed back
 restore_stock_configs() {
-    local cfgdir="$ROVER_ROS2_DIR/roverrobotics_driver/config"
-    local restored=0
+    local cfg=roverrobotics_driver/config restored=0 name bak
 
     for pad in ps4 ps5; do
-        local dst="$cfgdir/${pad}_controller_config.yaml"
-        local bak="$JP6_BACKUP_DIR/${pad}_controller_config.yaml.stock"
-        if [ -f "$bak" ]; then
-            cp "$bak" "$dst"
-            restored=$((restored+1))
+        name="${pad}_controller_config.yaml"
+        bak="$JP6_BACKUP_DIR/$name.stock"
+        if [ ! -f "$bak" ] || [ ! -f "$ROVER_ROS2_DIR/$cfg/$name" ]; then continue; fi
+        if ! pad_config_is "$name" "${pad}_controller_config_jp6.yaml"; then
+            if ! pad_config_is "$name" "$name"; then
+                git -C "$ROVER_ROS2_DIR" show "HEAD:$cfg/$name" > "$JP6_BACKUP_DIR/stock.tmp" 2>/dev/null
+                keep_edited_pad_config "$ROVER_ROS2_DIR/$cfg/$name" "$JP6_BACKUP_DIR/stock.tmp" \
+                                       "$ROVER_ROS2_DIR/$cfg/${pad}_controller_config_jp6.yaml"
+                rm -f "$JP6_BACKUP_DIR/stock.tmp"
+            fi
+            continue
         fi
+        # the current upstream file, not a backup that may be older
+        git -C "$ROVER_ROS2_DIR" checkout -q HEAD -- "$cfg/$name" 2>/dev/null || cp "$bak" "$ROVER_ROS2_DIR/$cfg/$name"
+        restored=$((restored+1))
     done
 
     [ "$restored" -gt 0 ] && print_green "  Restored the stock gamepad map ($restored file(s))"

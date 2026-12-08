@@ -4,7 +4,7 @@ IFACE=@CAN_IFACE@
 
 state=$(ip -brief link show "$IFACE" 2>/dev/null | awk '{print $2}')
 # a bus-off interface still reports UP, and gs_usb cannot restart itself from it (no restart-ms)
-cstate=$(ip -details link show "$IFACE" 2>/dev/null | grep -o 'can state [A-Z-]*' | awk '{print $3}')
+cstate=$(ip -details link show "$IFACE" 2>/dev/null | grep -oE 'can (<[^>]*> )?state [A-Z-]+' | awk '{print $NF}')
 [ "$state" = "UP" ] && [ "$cstate" != "BUS-OFF" ] && exit 0
 [ "$cstate" = "BUS-OFF" ] && state="UP but BUS-OFF"
 

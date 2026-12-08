@@ -3,7 +3,9 @@
 # Sourced by setup_rover.sh; uses its settings and the helpers in lib/common.sh.
 
 install_gps_driver() {
-    try_install_package "ros-$ROS_DISTRO-ublox-gps" || return 1
+    # already there: apt refuses to touch a held package, and would report a failure
+    package_installed "ros-$ROS_DISTRO-ublox-gps" ||
+        try_install_package "ros-$ROS_DISTRO-ublox-gps" || return 1
     # settings live in accessories.yaml; hold the driver so an upgrade cannot change how it reads them
     sudo apt-mark hold "ros-$ROS_DISTRO-ublox-gps" >/dev/null
     return 0

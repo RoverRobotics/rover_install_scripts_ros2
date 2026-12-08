@@ -83,7 +83,7 @@ in an L4T or kernel update you did not ask for.
 Raspberry Pi already ship the `gs_usb` module in the stock Ubuntu kernel and
 autoload it when the adapter is plugged in, so there is nothing to do.
 
-The L4T/Tegra kernel does **not** ship `gs_usb`. Without it the USB-CAN adapter
+The JetPack 6 kernel does **not** ship `gs_usb` (JetPack 7's does). Without it the USB-CAN adapter
 enumerates as a USB device but never produces a CAN network interface, so the
 rover looks dead on the bus.
 
@@ -91,10 +91,10 @@ rover looks dead on the bus.
 ./jetson/setup_jetson_can.sh
 ```
 
-This builds `gs_usb` against the running kernel, then installs the same CAN files
+This builds `gs_usb` for the running kernel if it is missing, then installs the same CAN files
 as `setup_rover.sh` (the `rovercan` udev rule, `enablecan`, `can.service`,
 `can-watchdog` and `can-selftest`, from the same templates), so the two never
-disagree; files that are already installed that way are left alone. For a PS4/PS5 controller, `./jetson/setup_jetson_gamepad.sh` does
+disagree; files that are already installed that way are left alone. For a PS4/PS5 controller, `./jetson/setup_jetson_gamepad.sh --install` does
 the same for the pad driver. Neither needs a reflash.
 
 If you are building a base image from scratch and want the drivers inside the
@@ -121,7 +121,7 @@ the computer is the one the Ubuntu version calls for, it is used without asking.
 
 ### Robot model
 
-`Mini 2WD`, `Mini (4WD)`, `Miti 65`, `Miti`, `Zero`, `Pro`, `Max`, `Mega`.
+`Mini`, `Miti`, `Zero`, `Pro`, `Max`, `Mega`.
 
 ### MAX wheel size (MAX only)
 

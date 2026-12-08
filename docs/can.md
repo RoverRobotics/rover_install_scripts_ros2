@@ -1,17 +1,17 @@
 # CAN: setup, interface naming and adapters that need a replug
 
-How `setup_rover.sh` sets up the USB-CAN adapter on the CAN robots (Mini, Miti, Miti 65, MAX, Mega). For a Jetson, build the CAN module first: [README, Step 2](../README.md#step-2-build-the-can-kernel-module-jetson-only). For diagnosing a CAN bus, see [CAN_Diagnostics.md](CAN_Diagnostics.md).
+How `setup_rover.sh` sets up the USB-CAN adapter on the CAN robots (Mini, Miti, MAX, Mega). For a Jetson, build the CAN module first: [README, Step 2](../README.md#step-2-build-the-can-kernel-module-jetson-only). For diagnosing a CAN bus, see [CAN_Diagnostics.md](CAN_Diagnostics.md).
 
 ## CAN setup
 
-Offered for every CAN-connected model (Mini, Miti, Miti 65, Max, Mega), and
+Offered for every CAN-connected model (Mini, Miti, Max, Mega), and
 ticked by default. See [CAN interface naming](#can-interface-naming) below.
 
 <details>
 <summary>Non-interactive options</summary>
 
 ```
--r, --robot TYPE     mini_2wd | mini | miti_65 | miti | zero | pro | max | mega
+-r, --robot TYPE     mini | miti | zero | pro | max | mega
 -w, --max-wheel IN   MAX wheel size in inches: 13 | 15
 -g, --gamepad PAD    ps4 | ps5
 -d, --distro NAME    ROS 2 distro (humble, jazzy)

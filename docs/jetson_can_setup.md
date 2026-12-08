@@ -105,7 +105,7 @@ You should see exactly this:
 
 This confirms the driver is missing and we need to build it. If the output instead
 says `CONFIG_CAN_GS_USB=y` or `=m`, the driver is already in the system and you can
-skip to **Step 6** (udev rule).
+skip to **Step 6**. This is the case on JetPack 7.
 
 Also verify the Linux kernel headers are installed (we need them to build the driver):
 
@@ -275,157 +275,25 @@ between reboots, which is exactly why we need the next step.
 
 ---
 
-## Step 6 - Install the udev rule for a stable name
+## Step 6 - Install the stable name and the startup service
 
-A "udev rule" is a tiny instruction that tells Linux: "every time you see this
-specific USB device, rename its interface to `rovercan`". This way, no matter what
-number the kernel assigns, our robot code always finds it at `rovercan`.
-
-The rule file already exists in your scripts repo at
-`~/rover_install_scripts_ros2/udev/99-can-usb.rules`. Copy it into the system
-location:
+Run the installer's CAN script:
 
 ```bash
-sudo cp ~/rover_install_scripts_ros2/udev/99-can-usb.rules /etc/udev/rules.d/99-can-usb.rules
-sudo udevadm control --reload-rules
+cd ~/rover_install_scripts_ros2
+./jetson/setup_jetson_can.sh
 ```
 
-Now **unplug** the USB-CAN adapter, wait 3 seconds, and **plug it back in**. This is
-required - the rule only takes effect on a fresh plug-in event.
+It installs the same files as `setup_rover.sh`:
 
-After plugging back in, verify the rename worked:
+- a udev rule that names the adapter `rovercan`, whatever number the kernel gives it;
+- `enablecan` and `can.service`, which turn the CAN link on at every boot;
+- `can-watchdog`, which brings the link back if the adapter is unplugged and replugged;
+- `can-selftest`, which tells a stuck adapter from a quiet bus.
 
-```bash
-ip -br link show type can
-```
+Do not write these files by hand: an older copy would replace the installer's version.
 
-You should now see a line like:
-
-```
-rovercan          DOWN           <NOARP,ECHO>
-```
-
-(DOWN because we haven't turned it on yet - Step 7 does that.)
-
-If you see `rovercan` in the list, the rule is working.
-
-**If you still see `canN` with a number instead of `rovercan`**, the rule didn't match.
-Check that the adapter's USB ID is `1d50:606f` (Step 5). If it is a different ID, open
-the rule file, change the `idVendor` and `idProduct` values to match, and reinstall.
-
----
-
-## Step 7 - Install the boot-time startup script
-
-This is the script that runs automatically at every boot to turn the CAN link ON.
-
-The stock Jetson ships with a buggy version of this script. We need to replace it with
-a corrected one. Open a text editor with this command:
-
-```bash
-sudo nano /usr/sbin/enablecan
-```
-
-You'll see either existing content or an empty file. **Delete everything** (hold
-`Ctrl + K` to cut lines, press it repeatedly to clear the file) and paste in exactly
-this:
-
-```bash
-#!/bin/bash
-set -e
-IFACE=rovercan
-for i in {1..30}; do
-  ip link show "$IFACE" &>/dev/null && break
-  sleep 0.5
-done
-if ! ip link show "$IFACE" &>/dev/null; then
-  echo "enablecan: $IFACE not found after 15s" >&2
-  exit 1
-fi
-ip link set "$IFACE" down 2>/dev/null || true
-ip link set "$IFACE" type can bitrate 500000
-ip link set "$IFACE" up
-```
-
-Save and exit: press `Ctrl + O`, then `Enter` to confirm the filename, then `Ctrl + X`
-to exit.
-
-Make the script executable:
-
-```bash
-sudo chmod +x /usr/sbin/enablecan
-```
-
-What this script does, in plain English:
-- Waits up to 15 seconds for `rovercan` to appear (the USB adapter might take a moment
-  to be detected at boot).
-- Brings the interface DOWN first (required before you can change settings).
-- Sets the speed to 500 kbps (matches the VESC's default CAN speed).
-- Turns the interface ON.
-
----
-
-## Step 8 - Install and enable the startup service
-
-A "service" in Linux is a program that runs automatically in the background. We need
-to tell the system: "at every boot, run the `enablecan` script we just wrote in
-Step 7". We do this by creating a service file.
-
-Open a text editor to create the service file:
-
-```bash
-sudo nano /etc/systemd/system/can.service
-```
-
-**Delete anything that is already there** (if the file existed) and paste in exactly
-this:
-
-```ini
-[Unit]
-Description=Bring up CAN interface
-After=network.target
-Wants=network.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/sbin/enablecan
-RemainAfterExit=true
-TimeoutStartSec=45
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Save and exit: `Ctrl + O`, `Enter`, `Ctrl + X`.
-
-What each part means, briefly:
-- `ExecStart=/usr/sbin/enablecan` - run the script we made in Step 7.
-- `Type=oneshot` + `RemainAfterExit=true` - the script runs once at boot, then exits;
-  the system considers the service "active" after it succeeds.
-- `After=network.target` - wait until basic networking is ready before running.
-- `Restart=on-failure` - if the script fails (for example, the USB adapter isn't
-  detected yet), systemd will try again.
-- `WantedBy=multi-user.target` - run this on every normal boot.
-
-Now tell systemd we added a new service, then enable it (so it runs at boot) and
-start it right now:
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now can.service
-```
-
-Check that it ran successfully:
-
-```bash
-systemctl status can.service --no-pager
-```
-
-You should see `Active: active (exited)` and `status=0/SUCCESS`. If instead you see
-`failed`, jump to the **Troubleshooting** section at the end.
-
-Now confirm the CAN interface is fully up:
+Check that the interface is up:
 
 ```bash
 ip -br link show rovercan
@@ -437,14 +305,18 @@ The expected output is:
 rovercan          UP             <NOARP,UP,LOWER_UP,ECHO>
 ```
 
+If you still see `canN` with a number instead of `rovercan`, unplug the adapter, wait
+3 seconds and plug it back in. If that does not help, check that its USB ID is `1d50:606f`
+(Step 5).
+
 `UP` and `LOWER_UP` mean the interface is configured and the adapter's link layer is
 up. Neither one says anything about the VESCs - a CAN interface shows `LOWER_UP` with
 nothing else on the bus at all. To find out whether the VESCs are answering, watch the
-bus with `candump rovercan` as in Step 10, or run `sudo can-selftest`.
+bus with `candump rovercan` as in Step 8, or run `sudo can-selftest`.
 
 ---
 
-## Step 9 - Point your robot config at `rovercan`
+## Step 7 - Point your robot config at `rovercan`
 
 The robot driver software reads a config file to know which interface to talk to.
 Edit the config for your specific robot model. For a Miti rover:
@@ -473,7 +345,7 @@ colcon build      # same build mode as setup_rover.sh; mixing in --symlink-insta
 
 ---
 
-## Step 10 - Reboot and verify everything comes up on its own
+## Step 8 - Reboot and verify everything comes up on its own
 
 This is the final test. Reboot:
 
@@ -539,16 +411,15 @@ journalctl -u can.service --no-pager | tail -30
 
 Common causes:
 
-- **"rovercan not found after 15s"** - the udev rule isn't renaming the interface.
+- **"rovercan did not appear within 10s"** - the udev rule isn't renaming the interface.
   Check Step 6 worked. Run `ip -br link show type can` - if you only see numbered
   `canN` with no `rovercan`, unplug and replug the adapter; if it still doesn't
   rename, check that `/etc/udev/rules.d/99-can-usb.rules` exists and the USB ID in
   it matches your adapter's ID from `lsusb`.
 
 - **"Device or resource busy"** - the interface was already UP when the script tried
-  to reconfigure it. This should not happen with the Step 7 script, which brings the
-  link DOWN first. If you see it, make sure you actually pasted the **exact** script
-  from Step 7.
+  to reconfigure it. The installer's `enablecan` brings the link DOWN first, so this
+  points to an older copy: run `./jetson/setup_jetson_can.sh` again.
 
 ### `rovercan` is `UP` but `candump` shows nothing
 
@@ -569,11 +440,11 @@ If the new adapter also has USB ID `1d50:606f` (most CANable / candleLight /
 InnoMaker adapters do), just unplug the old one and plug in the new one - no config
 change needed.
 
-If the new adapter has a different USB ID (check with `lsusb`), edit the rule file
-`/etc/udev/rules.d/99-can-usb.rules` and change `1d50` / `606f` to the new values.
-Then `sudo udevadm control --reload-rules` and replug.
+If the new adapter has a different USB ID (check with `lsusb`), change
+`CAN_VID` / `CAN_PID` at the top of `lib/can.sh`, run `./jetson/setup_jetson_can.sh` again
+and replug.
 
 ### Your CAN bus runs at a different speed (not 500 kbps)
 
-Open `/usr/sbin/enablecan` (Step 7) and change `500000` to your bus speed. Common
+Change `CAN_BITRATE` at the top of `lib/can.sh` and run `./jetson/setup_jetson_can.sh` again. Common
 values: `125000`, `250000`, `500000`, `1000000`.

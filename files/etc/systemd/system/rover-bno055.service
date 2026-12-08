@@ -1,9 +1,9 @@
 [Unit]
 Description=BNO055 IMU ROS 2 node
 Wants=network-online.target
-# ordering only: no PartOf, so a driver restart does not bounce the IMU and an IMU
-# problem never reaches the driver
-After=network-online.target roverrobotics.service
+# not tied to the driver: a driver restart does not bounce the IMU, and an IMU that is slow
+# to stop does not keep the driver running at shutdown
+After=network-online.target
 # never give up: the IMU can wedge or be unplugged and come back
 StartLimitIntervalSec=0
 
@@ -16,7 +16,7 @@ ExecCondition=/usr/local/sbin/rover-imu-active
 # flush the port, or re-enumerate the FT232H if the port is gone, before every start
 ExecStartPre=-/usr/bin/sudo -n /usr/local/sbin/reset_bno055_usb.sh
 # the bridge may enumerate late at boot or after the reset
-ExecStartPre=/bin/bash -c 'for i in $(seq 30); do [ -e /dev/bno055 ] && exit 0; sleep 1; done; echo "rover-bno055: /dev/bno055 not found"; exit 1'
+ExecStartPre=/bin/bash -c 'trap "exit 1" INT TERM; for i in $(seq 30); do [ -e /dev/bno055 ] && exit 0; sleep 1; done; echo "rover-bno055: /dev/bno055 not found"; exit 1'
 ExecStart=/bin/bash -c 'source /opt/ros/@ROS_DISTRO@/setup.bash && source @WORKSPACE_DIR@/install/setup.bash && exec ros2 launch roverrobotics_driver imu.launch.py'
 Restart=always
 # a missing sensor backs off through the 30 s device wait below, not through

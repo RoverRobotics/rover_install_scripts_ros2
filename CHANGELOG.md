@@ -4,13 +4,16 @@ Notable changes to the Rover Robotics ROS 2 install scripts. Dates are when the 
 `main`. Versions follow [Semantic Versioning](https://semver.org): a new major version means a
 command or option you use may have changed.
 
-## [Unreleased]
+## [1.0.2] - 2026-12-08
 
 ### Fixed
 - `jetson/setup_jetson_can.sh` wrote its own, older `enablecan` and `can.service` over the
   ones `setup_rover.sh` installs. It now installs the same files from the same templates
   (`files/`, with the CAN settings in `lib/can.sh`), including `can-watchdog` and
   `can-selftest`, and leaves them alone when they are already installed that way.
+  The two Jetson CAN guides in `docs/` now use it instead of older copies of those files.
+- `jetson/setup_jetson_can.sh` stopped on JetPack 7 with "Kernel headers not found", although
+  `gs_usb` ships with that kernel and nothing has to be built.
 - `tools/ros2_installation.sh` wrote `/etc/apt/sources.list.d/ros2.list` even where the
   official `ros2-apt-source` package (the ROS 2 docs' method, and in the `ros:*` Docker images)
   already set up the ROS apt source, and every `apt-get update` then failed with
@@ -21,6 +24,49 @@ command or option you use may have changed.
 - `tools/uninstall.sh` purged the leftover configuration of every removed package on the
   computer. It now purges only that of the packages the chosen options remove (ROS 2,
   librealsense, JetPack and CUDA, Docker).
+
+- With Cyclone DDS (the default on a Jetson), programs reading raw camera images got few or none of
+  them: Ubuntu's socket receive buffer is too small for an image. The installer now raises the limit.
+- With Fast DDS (the default on everything but a Jetson), the robot's ROS programs stopped hearing each
+  other when the last user logged out, for example by closing SSH. The installer now turns on lingering,
+  for every middleware.
+- With Cyclone DDS, a computer with four or more connected network ports could not start any ROS node.
+- A switched-on IMU that was not connected kept the driver running for up to 15 s after a stop or shutdown.
+- Re-running the installer started services that had been switched off, also next to the Docker robot.
+- With Zenoh, the watchdogs could restart a healthy camera, IMU or GPS.
+- Re-running the installer for another robot left the boot service starting the old one.
+- The camera, IMU and GPS watchdogs could restart a sensor that had only just been restarted.
+  Every run now updates the watchdogs that are already installed.
+- With Fast DDS, the camera, IMU and GPS watchdogs could not see the sensor's messages and kept
+  restarting a healthy sensor. They now check as the robot's user.
+- Updating an older driver clone could drop all local edits, tuned gains included. Only files that
+  clash with the update now take its version, and the installer names them.
+- A `-y` re-run no longer resets the controller, the middleware or a quoted `ROS_DOMAIN_ID`,
+  and remembers the gamepad map you chose. On a Jetson set up with Fast DDS by an earlier version,
+  give `--rmw fastdds` once; without it the first run moves to Cyclone DDS. Edited controller configs are kept on a Jetson; if such a
+  file still has the other map, the installer reports an error, because the emergency stop can then be
+  on another button.
+- `enablecan` left an adapter in listen-only or loopback mode, where the robot cannot transmit, and
+  `can-watchdog` missed a bus-off on adapters that report bus errors.
+- A failed download, middleware, GPS or udev step is now listed as an error instead of ending in
+  "Installation process completed", and a failed workspace build is retried on the next run.
+- `--with-imu` on a robot that already starts at boot now adds the IMU service; `--with-gps` works
+  again on a re-run; the package lists are updated first; the installer works where `USER` is unset.
+- An older librealsense on a Jetson is rebuilt, since the ROS wrapper needs the pinned release. On
+  x86 the camera's udev rules are installed.
+- `jetson/setup_jetson_can.sh` and `setup_jetson_gamepad.sh` reused an empty or outdated driver source.
+- `tools/ros2_installation.sh` stops on an invalid `-p`, and `-y` also applies to apt's questions.
+- `tools/uninstall.sh` removed packages after a "no", and `--realsense` left a workspace that could
+  not build. Installing again after an uninstall sets up new terminals again.
+- The scripts asked for a password, or stopped without a terminal, where sudo needs none. Without
+  input to read, the menus no longer repeat forever.
+- A last line without a newline in `~/.bashrc` or `/etc/environment` was joined to the installer's line.
+
+### Removed
+- The Mini 2WD and the Miti 65: `-r mini_2wd` and `-r miti_65` are refused, and the menu no longer
+  offers them. A boot service set up for one of them by an older version is still switched over when
+  you re-run the installer for another robot.
+- The udev rule that named the Mini 2WD's motor controller (`0483:5740`) `/dev/rover-control`.
 
 ### Changed
 - The RealSense source builds use fixed releases instead of moving branches: librealsense

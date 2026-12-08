@@ -53,7 +53,14 @@ install_librealsense() {
         print_italic "  Jetson detected: building librealsense from source"
 
         if command -v realsense-viewer >/dev/null 2>&1; then
-            ask_yes_no "librealsense already appears installed.\nRebuild it (the longest step)?" no rs_rebuild
+            # the pinned realsense-ros does not build against an older SDK
+            local have rs_default=no
+            have=$(sed -n 's/^Version: *//p' /usr/local/lib/pkgconfig/realsense2.pc 2>/dev/null)
+            if [ "$(printf '%s\n' "${have:-0}" "${LIBREALSENSE_VERSION#v}" | sort -V | head -n1)" != "${LIBREALSENSE_VERSION#v}" ]; then
+                rs_default=yes
+                print_yellow "  librealsense ${have:-of unknown version} is older than $LIBREALSENSE_VERSION, which the ROS wrapper needs"
+            fi
+            ask_yes_no "librealsense already appears installed.\nRebuild it (the longest step)?" $rs_default rs_rebuild
             # shellcheck disable=SC2154  # rs_rebuild is set by ask_yes_no
             if [ "$rs_rebuild" != true ]; then
                 print_green "  keeping the existing librealsense install"
@@ -189,6 +196,14 @@ install_realsense_ros() {
     if [ "$IS_TEGRA" != true ] && \
        sudo apt-get install -y "ros-$ROS_DISTRO-realsense2-camera" >/dev/null 2>&1; then
         print_green "  ros-$ROS_DISTRO-realsense2-camera installed from apt"
+        # the ROS packages carry no udev rules, so only a logged-in desktop user could open the camera
+        if curl -fsSL "$LIBREALSENSE_REPO/raw/$LIBREALSENSE_VERSION/config/99-realsense-libusb.rules" -o /tmp/99-realsense-libusb.rules; then
+            sudo install -m 644 /tmp/99-realsense-libusb.rules /etc/udev/rules.d/99-realsense-libusb.rules
+            rm -f /tmp/99-realsense-libusb.rules
+            sudo udevadm control --reload-rules >/dev/null 2>&1; sudo udevadm trigger >/dev/null 2>&1
+        else
+            print_yellow "  Could not download the camera's udev rules; the boot service may not be able to open it"
+        fi
         return 0
     fi
 
@@ -196,6 +211,8 @@ install_realsense_ros() {
     mkdir -p "$WORKSPACE_DIR/src"
     clone_or_update "$REALSENSE_ROS_REPO" "$REALSENSE_ROS_VERSION" \
                     "$WORKSPACE_DIR/src/realsense-ros"
+    rm -f "$WORKSPACE_DIR/src/realsense-ros/COLCON_IGNORE"     # left by tools/uninstall.sh --realsense
+    require_source realsense-ros
 
     # A workspace build leaves the messages out of /opt, so anything that loads
     # typesupport only from there cannot see the camera's services or actions.

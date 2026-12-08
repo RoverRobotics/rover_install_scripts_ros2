@@ -30,6 +30,8 @@ Every file and service `setup_rover.sh` puts on the system, and where each one c
 | `/etc/zenoh/rover_router.json5`, `/etc/zenoh/rover_session.json5` | Router and node settings, loopback only | `setup_rover.sh` (Zenoh) |
 | `/etc/systemd/system/rover-zenohd.service`, `/usr/sbin/rover-zenohd` | The Zenoh router every ROS node discovers through | `setup_rover.sh` (Zenoh) |
 | `/etc/cyclonedds/rover.xml` | Loopback for the robot's own traffic, network ports optional | `setup_rover.sh` (Cyclone DDS) |
+| `/etc/sysctl.d/60-rover-ros.conf` | Larger limit for socket receive buffers, so camera images arrive | `setup_rover.sh` (Cyclone DDS) |
+| `loginctl enable-linger` for your user | ROS keeps working when you log out | `setup_rover.sh` |
 | `/etc/systemd/system/lo-multicast.service` | Multicast on loopback at boot | `setup_rover.sh` (Cyclone DDS) |
 | `/etc/environment`, `~/.bashrc` | `ROS_DOMAIN_ID` | `setup_rover.sh` (ROS domain) |
 | `/etc/systemd/system/rover-ublox.service` | Runs the GPS when it is switched on | `setup_rover.sh` (GPS) |
