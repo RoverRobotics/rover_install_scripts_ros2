@@ -8,6 +8,20 @@ a systemd service that starts the driver at boot.
 These scripts set up a real robot. To try the robots in simulation (Gazebo), use
 [Rover Land](https://github.com/RoverRobotics/rover_land) instead; it needs none of this.
 
+## Contents
+
+- [Before you begin](#before-you-begin)
+- [Quick start](#quick-start)
+- [Step 1: Install ROS 2](#step-1-install-ros-2)
+- [Step 2: Build the CAN kernel module (Jetson only)](#step-2-build-the-can-kernel-module-jetson-only)
+- [Step 3: Set up the rover](#step-3-set-up-the-rover)
+  - [Robot model](#robot-model), [MAX wheel size](#max-wheel-size-max-only), [Controller](#controller-ps4-or-ps5), [Components](#components), [Sensors](#sensors), [While it installs](#while-it-installs)
+- [Verify the install](#verify-the-install)
+- [More documentation](#more-documentation)
+- [Need help?](#need-help)
+
+Sections marked ▸ open when you click them.
+
 ---
 
 ## Before you begin
@@ -20,11 +34,17 @@ These scripts set up a real robot. To try the robots in simulation (Gazebo), use
 | **Network** | Internet connection required |
 | **Privileges** | A user with `sudo`. Do **not** run the scripts with `sudo`; they call it themselves where needed. |
 
+## Quick start
+
 ```bash
 git clone https://github.com/RoverRobotics/rover_install_scripts_ros2
 cd rover_install_scripts_ros2
 chmod +x *.sh
+./jetson/setup_jetson_can.sh     # NVIDIA Jetson with a CAN robot only (Step 2)
+./setup_rover.sh                 # asks for the robot, controller and components (Step 3)
 ```
+
+`setup_rover.sh` offers to install ROS 2 if it is missing. The steps below explain each part.
 
 ---
 
@@ -42,8 +62,8 @@ branch. If both are installed, it uses the one that matches Ubuntu. If none is
 installed, it offers to install the right one by running `tools/ros2_installation.sh`
 (desktop package set). Other Ubuntu releases are not supported.
 
-To install ROS 2 on its own, for example to choose the smaller `base` package
-set:
+<details>
+<summary><b>Install ROS 2 on its own</b> (for example the smaller <code>base</code> package set)</summary>
 
 ```bash
 ./tools/ros2_installation.sh
@@ -53,8 +73,7 @@ You will be asked which distribution (Humble or Jazzy) and whether you want the
 **desktop** or **base** package set. Pick `base` for a headless robot computer;
 `desktop` adds RViz and the GUI tools.
 
-<details>
-<summary>Non-interactive options</summary>
+Non-interactive options:
 
 ```
 -d, --distro SEL     1 or "humble" | 2 or "jazzy"
@@ -83,21 +102,27 @@ in an L4T or kernel update you did not ask for.
 Raspberry Pi already ship the `gs_usb` module in the stock Ubuntu kernel and
 autoload it when the adapter is plugged in, so there is nothing to do.
 
-The stock Jetson kernels do **not** ship `gs_usb`: not JetPack 6, and not JetPack 7 either (checked on
-JetPack 7.2.1, L4T 39.2.1, on an Orin). A custom kernel may have it built in; the script below checks
-with `modinfo gs_usb` and builds nothing then. Without it the USB-CAN adapter
-enumerates as a USB device but never produces a CAN network interface, so the
-rover looks dead on the bus.
-
 ```bash
 ./jetson/setup_jetson_can.sh
 ```
 
-This builds `gs_usb` for the running kernel if it is missing, then installs the same CAN files
+If you skip this step on a Jetson, `setup_rover.sh` will detect the missing
+module and tell you.
+
+<details>
+<summary><b>Why a Jetson needs it, and what the script does</b></summary>
+
+The stock Jetson kernels do **not** ship `gs_usb`: not JetPack 6, and not JetPack 7 either (checked on
+JetPack 7.2.1, L4T 39.2.1, on an Orin). A custom kernel may have it built in; the script checks
+with `modinfo gs_usb` and builds nothing then. Without it the USB-CAN adapter
+enumerates as a USB device but never produces a CAN network interface, so the
+rover looks dead on the bus.
+
+The script builds `gs_usb` for the running kernel if it is missing, then installs the same CAN files
 as `setup_rover.sh` (the `rovercan` udev rule, `enablecan`, `can.service`,
 `can-watchdog` and `can-selftest`, from the same templates), so the two never
-disagree; files that are already installed that way are left alone. For a PS4/PS5 controller, `./jetson/setup_jetson_gamepad.sh --install` does
-the same for the pad driver. Neither needs a reflash.
+disagree; files that are already installed that way are left alone. For a PS4/PS5 controller,
+`./jetson/setup_jetson_gamepad.sh --install` does the same for the pad driver. Neither needs a reflash.
 
 If you are building a base image from scratch and want the drivers inside the
 kernel itself, see
@@ -105,8 +130,7 @@ kernel itself, see
 [kernel_customization_jetpack7.md](docs/kernel_customization_jetpack7.md).
 On a robot that is already running, use the scripts above instead.
 
-If you skip this step on a Jetson, `setup_rover.sh` will detect the missing
-module and tell you.
+</details>
 
 ---
 
@@ -121,11 +145,18 @@ and a review screen. **Nothing is installed until you select Install on the
 review screen**; Esc cancels at any point. If the ROS 2 distro installed on
 the computer is the one the Ubuntu version calls for, it is used without asking.
 
+More detail on each choice (gamepad mapping, `ROS_DOMAIN_ID`, Cyclone DDS and Zenoh, GPS,
+RealSense) is in [docs/install_options.md](docs/install_options.md); the CAN setup is in
+[docs/can.md](docs/can.md).
+
 ### Robot model
 
 `Mini`, `Miti`, `Zero`, `Pro`, `Max`, `Mega`.
 
 ### MAX wheel size (MAX only)
+
+<details>
+<summary><b>13 or 15 inch wheels: which config and URDF the installer sets</b></summary>
 
 MAX wheels come in two sizes the installer supports, each needing a different
 config and URDF:
@@ -144,6 +175,8 @@ in it apply.
 Getting this wrong does not throw an error. It silently scales odometry and
 commanded velocity by the ratio of the two wheel radii.
 
+</details>
+
 ### Controller: PS4 or PS5
 
 Every `*_teleop.launch.py` in `roverrobotics_ros2` ships pointed at
@@ -154,7 +187,11 @@ and no `-g`, the installer keeps the PS5.
 ### Components
 
 One checklist. Each item sets up everything it needs, including its services
-and watchdogs, and nothing it does not.
+and watchdogs, and nothing it does not. The installer also asks for a **ROS_DOMAIN_ID**;
+see [ROS domain](docs/install_options.md#ros-domain).
+
+<details>
+<summary><b>What each item sets up</b></summary>
 
 | Item | Default | What it sets up |
 |---|---|---|
@@ -168,7 +205,10 @@ and watchdogs, and nothing it does not.
 | **Udev rules** | on | stable `/dev` names for the ESCs, IMU, lidar and GPS |
 | **ROS 2 middleware** | Cyclone DDS on a Jetson, Fast DDS elsewhere | `cyclone`, `fastdds` or `zenoh`. Cyclone is set up so the robot keeps working when it loses the network; see [Cyclone DDS](docs/install_options.md#cyclone-dds-and-losing-the-network). It is the default on a Jetson, where Fast DDS has been seen to stop delivering messages shortly after start. Zenoh is **experimental** and offered on Jazzy only; see [Zenoh](docs/install_options.md#zenoh-experimental) |
 
-The installer also asks for a **ROS_DOMAIN_ID**; see [ROS domain](docs/install_options.md#ros-domain).
+</details>
+
+<details>
+<summary><b>About the BNO055 driver</b></summary>
 
 The BNO055 driver comes from `ssharma0704/bno055` branch `fix-startup-race`:
 upstream `flynneva/bno055` plus a retry of the serial connect and sensor setup,
@@ -178,6 +218,10 @@ later attempts, which an already-declared parameter and an exit inside the senso
 setup used to prevent, and makes the driver give up after a few seconds of failed
 reads rather than stay running and publish nothing when the sensor goes away.
 
+</details>
+
+### Sensors
+
 Installing a sensor driver does not switch it on by itself: set `active: true`
 for that sensor in `roverrobotics_driver/config/accessories.yaml`, since a sensor
 is only started when its `active` flag is true. The IMU and the GPS each read that
@@ -185,16 +229,15 @@ same file from their own launch file, `imu.launch.py` and `gps.launch.py`, run b
 their own service; the other sensors are started by `accessories.launch.py` with
 the robot software.
 
-More detail on each choice (gamepad mapping, `ROS_DOMAIN_ID`, Cyclone DDS and Zenoh, GPS,
-RealSense) is in [docs/install_options.md](docs/install_options.md); the CAN setup is in
-[docs/can.md](docs/can.md).
-
 ### While it installs
 
 After you select Install the installer asks for your sudo password once and
 keeps it valid until it finishes, so it never stops halfway for a password.
+Each long step shows one live line instead of scrolling output, and the full output of
+every step is written to **`~/rover_setup.log`**.
 
-Each long step shows one live line instead of scrolling output:
+<details>
+<summary><b>Reading the progress line</b></summary>
 
 ```
 [4/9]: Installing NVIDIA JetPack and CUDA   (12:41 elapsed)
@@ -208,11 +251,19 @@ Each long step shows one live line instead of scrolling output:
   `taking longer than usual` rather than looking stuck.
 - A finished step leaves `done: <step> (m:ss)`. A failed step prints
   `FAILED: <step>` in red, followed by the last 15 lines that step produced.
-- The full output of every step is written to **`~/rover_setup.log`**.
 - `[n/total]` counts the main steps, with the total time so far. The installer
   also prints an estimate of the whole install once you select Install.
 
-**Waiting for apt.** Only one program can install packages at a time. Ubuntu's
+Run without a terminal (for example `-y` with the output redirected to a file),
+the installer prints a plain line when each step starts and ends instead of the
+live line.
+
+</details>
+
+<details>
+<summary><b>Waiting for apt</b> (when another program is installing packages)</summary>
+
+Only one program can install packages at a time. Ubuntu's
 automatic updates, and on JetPack 7 NVIDIA's own Docker setup after
 `nvidia-jetpack`, can be installing at the same moment, and apt normally fails at
 once with `Could not get lock`. For the length of the install the installer adds
@@ -221,9 +272,9 @@ the ones inside Intel's RealSense script, waits up to 10 minutes instead. The
 file is removed when the installer exits, whether it finished, failed or was
 cancelled.
 
-Run without a terminal (for example `-y` with the output redirected to a file),
-the installer prints a plain line when each step starts and ends instead of the
-live line.
+</details>
+
+---
 
 ## Verify the install
 
@@ -231,15 +282,20 @@ live line.
 source ~/rover_workspace/install/setup.bash
 ```
 
-**CAN bus.** Expect `UP` and `ERROR-ACTIVE`, and traffic from the VESCs:
+| Check | Command | Expect |
+|---|---|---|
+| CAN bus | `ip -details link show rovercan` and `candump rovercan` | `UP` and `ERROR-ACTIVE`, traffic from the VESCs |
+| Driver | `ros2 launch roverrobotics_driver miti_teleop.launch.py` | starts without errors (use your robot's name) |
+| Odometry | `ros2 topic hz /odometry/wheels` | a steady rate |
+| Gamepad | `ros2 topic echo /joy` | axis values change as you move the sticks |
+| Camera (if installed) | `ros2 topic hz /camera/camera/color/image_raw` | about 30 Hz |
+| Services | `systemctl status can.service roverrobotics.service rover-realsense.service` | `active (running)` |
+| Driver log | `journalctl -u roverrobotics.service -f` | no repeating errors |
 
-```bash
-ip -details link show rovercan
-candump rovercan
-```
+On a Jetson with the source build, `realsense-viewer` shows the camera directly.
 
-If the interface is up but `candump` shows nothing, run the self-test rather
-than guessing:
+<details>
+<summary><b>The CAN interface is up but <code>candump</code> shows nothing: <code>sudo can-selftest</code></b></summary>
 
 ```bash
 sudo can-selftest
@@ -253,37 +309,7 @@ is silent, which separates a bitrate mismatch from nothing being connected. The
 whole run is written to `/tmp/can-selftest-<timestamp>.log`, and normal mode is
 restored when it finishes, including if you interrupt it.
 
-**Driver.** Launch it by hand:
-
-```bash
-ros2 launch roverrobotics_driver miti_teleop.launch.py
-```
-
-**Odometry.** Expect a steady rate:
-
-```bash
-ros2 topic hz /odometry/wheels
-```
-
-**Gamepad.** Expect axis values to change as you move the sticks:
-
-```bash
-ros2 topic echo /joy
-```
-
-**Camera** (if installed):
-
-```bash
-ros2 topic hz /camera/camera/color/image_raw
-realsense-viewer          # Jetson source build only
-```
-
-**Services**:
-
-```bash
-systemctl status can.service roverrobotics.service rover-realsense.service
-journalctl -u roverrobotics.service -f
-```
+</details>
 
 ---
 
