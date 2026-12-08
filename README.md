@@ -1,16 +1,131 @@
 # Rover Robotics ROS 2 Installation Scripts
 
-Set up a Rover Robotics platform with ROS 2 by hand, one script at a time.
-These scripts install ROS 2, clone and build the rover workspace, configure the
-robot for its wheels and controller, install udev rules, and optionally create
-a systemd service that starts the driver at boot.
+## About
 
-These scripts set up a real robot. To try the robots in simulation (Gazebo), use
-[Rover Land](https://github.com/RoverRobotics/rover_land) instead; it needs none of this.
+- Sets up a Rover Robotics robot with ROS 2: installs ROS 2, clones and builds the rover workspace,
+  configures the robot for its wheels and controller, installs udev rules, and can start the driver
+  and sensors at boot.
+- Works on Ubuntu 22.04 with ROS 2 Humble and Ubuntu 24.04 with ROS 2 Jazzy, on Intel/AMD x86,
+  Raspberry Pi and NVIDIA Jetson. The installer detects which and adapts.
+- For a real robot. To try the robots in simulation (Gazebo), use
+  [Rover Land](https://github.com/RoverRobotics/rover_land) instead; it needs none of this.
+- To run the robot in a container instead, for example ROS 2 Jazzy on a JetPack 6 Jetson, use
+  [roverrobotics_ros2_docker](https://github.com/RoverRobotics/roverrobotics_ros2_docker): it runs
+  this installer inside its image.
 
----
+> [!IMPORTANT]
+> Run the scripts as your normal user, **not with `sudo`**: they call `sudo` themselves where needed.
+> On a Jetson, the robot's buttons depend on the controller driver: before driving, lift the wheels
+> off the ground and test the emergency stop.
+
+## Contents
+
+Each section below is collapsed: click ▶ (the "Show …" line under a heading) to expand it.
+
+- [About](#about)
+- [New here? Start with this](#new-here-start-with-this)
+  - [What you need](#what-you-need)
+  - [Step 1: Install everything](#step-1-install-everything)
+  - [Step 2: Check that it works](#step-2-check-that-it-works)
+  - [Step 3: Everyday commands](#step-3-everyday-commands)
+  - [Step 4: Change a setting](#step-4-change-a-setting)
+  - [Where things are](#where-things-are)
+- [Before you begin](#before-you-begin)
+- [Step 1: Install ROS 2](#step-1-install-ros-2)
+- [Step 2: Build the CAN kernel module (Jetson only)](#step-2-build-the-can-kernel-module-jetson-only)
+- [Step 3: Set up the rover](#step-3-set-up-the-rover)
+  - [Robot model](#robot-model)
+  - [MAX wheel size (MAX only)](#max-wheel-size-max-only)
+  - [Controller: PS4 or PS5](#controller-ps4-or-ps5)
+  - [Components](#components)
+  - [The BNO055 IMU driver](#the-bno055-imu-driver)
+  - [Turning sensors on](#turning-sensors-on)
+  - [While it installs](#while-it-installs)
+  - [Waiting for apt](#waiting-for-apt)
+- [Verify the install](#verify-the-install)
+  - [CAN self-test](#can-self-test)
+- [More documentation](#more-documentation)
+- [Need help?](#need-help)
+
+## New here? Start with this
+
+<details>
+<summary>Show the quick start for first-time users</summary>
+
+This section takes you from a fresh computer to a robot that drives, and shows where everything
+lives. You do not need to read the rest of this page to get started.
+
+### What you need
+
+- The robot's computer with Ubuntu 22.04 or 24.04, connected to the internet.
+- A user that can use `sudo` (it asks for your password once).
+- Time: from about 15 minutes to over an hour, depending on whether ROS 2 is already installed and
+  whether the Intel RealSense camera is built from source (about 45 minutes more on a Jetson).
+
+### Step 1: Install everything
+
+```bash
+git clone https://github.com/RoverRobotics/rover_install_scripts_ros2
+cd rover_install_scripts_ros2
+chmod +x *.sh
+./jetson/setup_jetson_can.sh     # NVIDIA Jetson with a CAN robot only
+./setup_rover.sh
+```
+
+`setup_rover.sh` asks for your robot, your controller (PS4 or PS5) and what to install. Pick
+**Start the driver at boot** so the robot starts by itself. It offers to install ROS 2 if it is
+missing. Nothing is installed until you select **Install** on the last screen. Reboot when it
+finishes.
+
+### Step 2: Check that it works
+
+```bash
+systemctl status roverrobotics          # expect: active (running)
+ros2 topic hz /odometry/wheels          # in a new terminal; expect: a steady rate
+```
+
+Then lift the wheels off the ground, press the emergency stop on the controller, and check that
+the wheels stop.
+
+### Step 3: Everyday commands
+
+| To do this | Run |
+| --- | --- |
+| See whether the robot software is running | `systemctl status roverrobotics` |
+| Restart it | `sudo systemctl restart roverrobotics` |
+| Watch its messages live (Ctrl+C to quit) | `journalctl -u roverrobotics -f` |
+| Check the CAN adapter and the motor controllers | `sudo can-selftest` |
+| Change the robot, controller or what is installed | `./setup_rover.sh` again |
+| Remove what the installer set up | `./tools/uninstall.sh` |
+
+### Step 4: Change a setting
+
+Settings such as speed limits and which sensors are on live in the robot's config files (see
+[Where things are](#where-things-are)). After editing one, rebuild and restart:
+
+```bash
+cd ~/rover_workspace && colcon build
+sudo systemctl restart roverrobotics
+```
+
+### Where things are
+
+| Folder or file | What it holds |
+| --- | --- |
+| `~/rover_workspace` | The robot software, built here |
+| `~/rover_workspace/src/roverrobotics_ros2/roverrobotics_driver/config/` | The robot's settings, and `accessories.yaml` with the sensor switches |
+| `~/rover_setup.log` | The full output of the last install |
+| `/etc/systemd/system/roverrobotics.service` | Starts the robot software at boot |
+| `~/.bashrc` | The lines that set up ROS 2 in every new terminal |
+
+[What gets installed](docs/what_gets_installed.md) lists every file and service.
+
+</details>
 
 ## Before you begin
+
+<details>
+<summary>Show the requirements</summary>
 
 | | |
 |---|---|
@@ -26,9 +141,12 @@ cd rover_install_scripts_ros2
 chmod +x *.sh
 ```
 
----
+</details>
 
 ## Step 1: Install ROS 2
+
+<details>
+<summary>Show which ROS 2 is used, and how to install it on its own</summary>
 
 Optional: `setup_rover.sh` (Step 3) checks for ROS 2 and offers to install it.
 
@@ -53,8 +171,7 @@ You will be asked which distribution (Humble or Jazzy) and whether you want the
 **desktop** or **base** package set. Pick `base` for a headless robot computer;
 `desktop` adds RViz and the GUI tools.
 
-<details>
-<summary>Non-interactive options</summary>
+Non-interactive options:
 
 ```
 -d, --distro SEL     1 or "humble" | 2 or "jazzy"
@@ -75,9 +192,10 @@ in an L4T or kernel update you did not ask for.
 
 </details>
 
----
-
 ## Step 2: Build the CAN kernel module (Jetson only)
+
+<details>
+<summary>Show why a Jetson needs it, and what the script does</summary>
 
 **Only NVIDIA Jetson boards need this step.** Intel/AMD x86 machines and
 Raspberry Pi already ship the `gs_usb` module in the stock Ubuntu kernel and
@@ -96,8 +214,8 @@ rover looks dead on the bus.
 This builds `gs_usb` for the running kernel if it is missing, then installs the same CAN files
 as `setup_rover.sh` (the `rovercan` udev rule, `enablecan`, `can.service`,
 `can-watchdog` and `can-selftest`, from the same templates), so the two never
-disagree; files that are already installed that way are left alone. For a PS4/PS5 controller, `./jetson/setup_jetson_gamepad.sh --install` does
-the same for the pad driver. Neither needs a reflash.
+disagree; files that are already installed that way are left alone. For a PS4/PS5 controller,
+`./jetson/setup_jetson_gamepad.sh --install` does the same for the pad driver. Neither needs a reflash.
 
 If you are building a base image from scratch and want the drivers inside the
 kernel itself, see
@@ -108,9 +226,12 @@ On a robot that is already running, use the scripts above instead.
 If you skip this step on a Jetson, `setup_rover.sh` will detect the missing
 module and tell you.
 
----
+</details>
 
 ## Step 3: Set up the rover
+
+<details>
+<summary>Show the robot, controller and component choices</summary>
 
 ```bash
 ./setup_rover.sh
@@ -120,6 +241,11 @@ The installer walks you through four steps: robot, controller, components,
 and a review screen. **Nothing is installed until you select Install on the
 review screen**; Esc cancels at any point. If the ROS 2 distro installed on
 the computer is the one the Ubuntu version calls for, it is used without asking.
+`./setup_rover.sh --help` lists the options for an install without questions (`-y`).
+
+More detail on each choice (gamepad mapping, `ROS_DOMAIN_ID`, Cyclone DDS and Zenoh, GPS,
+RealSense) is in [docs/install_options.md](docs/install_options.md); the CAN setup is in
+[docs/can.md](docs/can.md).
 
 ### Robot model
 
@@ -170,6 +296,8 @@ and watchdogs, and nothing it does not.
 
 The installer also asks for a **ROS_DOMAIN_ID**; see [ROS domain](docs/install_options.md#ros-domain).
 
+### The BNO055 IMU driver
+
 The BNO055 driver comes from `ssharma0704/bno055` branch `fix-startup-race`:
 upstream `flynneva/bno055` plus a retry of the serial connect and sensor setup,
 submitted upstream as flynneva/bno055 pull request 85. Upstream can exit at boot
@@ -178,16 +306,14 @@ later attempts, which an already-declared parameter and an exit inside the senso
 setup used to prevent, and makes the driver give up after a few seconds of failed
 reads rather than stay running and publish nothing when the sensor goes away.
 
+### Turning sensors on
+
 Installing a sensor driver does not switch it on by itself: set `active: true`
 for that sensor in `roverrobotics_driver/config/accessories.yaml`, since a sensor
 is only started when its `active` flag is true. The IMU and the GPS each read that
 same file from their own launch file, `imu.launch.py` and `gps.launch.py`, run by
 their own service; the other sensors are started by `accessories.launch.py` with
 the robot software.
-
-More detail on each choice (gamepad mapping, `ROS_DOMAIN_ID`, Cyclone DDS and Zenoh, GPS,
-RealSense) is in [docs/install_options.md](docs/install_options.md); the CAN setup is in
-[docs/can.md](docs/can.md).
 
 ### While it installs
 
@@ -212,7 +338,13 @@ Each long step shows one live line instead of scrolling output:
 - `[n/total]` counts the main steps, with the total time so far. The installer
   also prints an estimate of the whole install once you select Install.
 
-**Waiting for apt.** Only one program can install packages at a time. Ubuntu's
+Run without a terminal (for example `-y` with the output redirected to a file),
+the installer prints a plain line when each step starts and ends instead of the
+live line.
+
+### Waiting for apt
+
+Only one program can install packages at a time. Ubuntu's
 automatic updates, and on JetPack 7 NVIDIA's own Docker setup after
 `nvidia-jetpack`, can be installing at the same moment, and apt normally fails at
 once with `Could not get lock`. For the length of the install the installer adds
@@ -221,11 +353,12 @@ the ones inside Intel's RealSense script, waits up to 10 minutes instead. The
 file is removed when the installer exits, whether it finished, failed or was
 cancelled.
 
-Run without a terminal (for example `-y` with the output redirected to a file),
-the installer prints a plain line when each step starts and ends instead of the
-live line.
+</details>
 
 ## Verify the install
+
+<details>
+<summary>Show the checks for CAN, the driver, odometry, the controller, the camera and the services</summary>
 
 ```bash
 source ~/rover_workspace/install/setup.bash
@@ -238,22 +371,10 @@ ip -details link show rovercan
 candump rovercan
 ```
 
-If the interface is up but `candump` shows nothing, run the self-test rather
-than guessing:
+If the interface is up but `candump` shows nothing, run the [CAN self-test](#can-self-test)
+rather than guessing.
 
-```bash
-sudo can-selftest
-```
-
-Stage 1 puts the adapter into loopback, where it transmits to itself and needs
-no rover, no VESCs and no wiring, so a failure there is the adapter itself and
-nothing else. If it passes, stage 2 listens passively and names which of the
-four VESCs are broadcasting, and stage 3 sweeps the common bitrates if the bus
-is silent, which separates a bitrate mismatch from nothing being connected. The
-whole run is written to `/tmp/can-selftest-<timestamp>.log`, and normal mode is
-restored when it finishes, including if you interrupt it.
-
-**Driver.** Launch it by hand:
+**Driver.** Launch it by hand (use your robot's name):
 
 ```bash
 ros2 launch roverrobotics_driver miti_teleop.launch.py
@@ -285,9 +406,26 @@ systemctl status can.service roverrobotics.service rover-realsense.service
 journalctl -u roverrobotics.service -f
 ```
 
----
+### CAN self-test
+
+```bash
+sudo can-selftest
+```
+
+Stage 1 puts the adapter into loopback, where it transmits to itself and needs
+no rover, no VESCs and no wiring, so a failure there is the adapter itself and
+nothing else. If it passes, stage 2 listens passively and names which of the
+four VESCs are broadcasting, and stage 3 sweeps the common bitrates if the bus
+is silent, which separates a bitrate mismatch from nothing being connected. The
+whole run is written to `/tmp/can-selftest-<timestamp>.log`, and normal mode is
+restored when it finishes, including if you interrupt it.
+
+</details>
 
 ## More documentation
+
+<details>
+<summary>Show the other guides in this repository</summary>
 
 | Document | What is in it |
 |---|---|
@@ -302,7 +440,7 @@ journalctl -u roverrobotics.service -f
 | [Working on these scripts](docs/development.md) | How the repository is organised, and the tests CI runs |
 | [Changelog](CHANGELOG.md) | What changed in each release, and commands that moved |
 
----
+</details>
 
 ## Need help?
 
