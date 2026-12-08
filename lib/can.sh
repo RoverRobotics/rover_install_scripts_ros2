@@ -1,6 +1,15 @@
 # shellcheck shell=bash
 # lib/can.sh: USB-CAN adapter: udev name, gs_usb, enablecan, can.service, watchdog and self-test.
-# Sourced by setup_rover.sh; uses its settings and the helpers in lib/common.sh.
+# Sourced by setup_rover.sh and jetson/setup_jetson_can.sh, which install the same files from the
+# same templates; uses the helpers in lib/common.sh.
+
+# The CAN settings, in one place for both scripts. The files/ templates read them through
+# render_template.
+CAN_IFACE=rovercan   # stable udev name; canN is not stable across boots
+CAN_VID=1d50         # gs_usb: CANable / candleLight / InnoMaker USB2CAN V3.3
+CAN_PID=606f
+CAN_BITRATE=500000
+CAN_DBITRATE=2000000
 
 create_can_service() {
     # udev rule first: stable name by USB VID:PID
@@ -67,4 +76,23 @@ create_can_service() {
     sudo systemctl enable can.service
     sudo systemctl enable --now can-watchdog.timer
     sudo systemctl restart can.service
+}
+
+# Every file create_can_service installs, by its path under files/ (and under /).
+CAN_FILES=(etc/udev/rules.d/99-can-usb.rules usr/sbin/enablecan etc/systemd/system/can.service
+           usr/sbin/can-watchdog etc/systemd/system/can-watchdog.service
+           etc/systemd/system/can-watchdog.timer usr/sbin/can-selftest)
+
+# Succeeds when every CAN file on the system is the same as its template, so a second
+# installer (jetson/setup_jetson_can.sh after setup_rover.sh, or the other way round) can
+# tell that there is nothing to rewrite. Prints the ones that differ or are missing.
+can_files_installed() {
+    local f rc=0
+    for f in "${CAN_FILES[@]}"; do
+        if ! render_template "$f" | cmp -s - "/$f"; then
+            echo "/$f"
+            rc=1
+        fi
+    done
+    return $rc
 }

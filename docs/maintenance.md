@@ -57,5 +57,6 @@ unless you add `-y`:
 Reboot afterwards. Packages the installer added that other software may also use,
 such as build tools and system libraries, are left in place; only packages that
 nothing needs any more are removed (`apt-get autoremove`). When it removes
-packages it also clears their leftover configuration and the apt download cache,
-which holds several GB after JetPack and ROS.
+packages it also clears the leftover configuration of those packages (packages
+removed earlier by something else keep theirs) and the apt download cache, which
+holds several GB after JetPack and ROS.

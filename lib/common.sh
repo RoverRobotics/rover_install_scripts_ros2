@@ -108,7 +108,8 @@ run_with_progress() {
 start_sudo_keepalive() {
     [ -n "$SUDO_KEEPALIVE_STARTED" ] && return 0
     SUDO_KEEPALIVE_STARTED=1
-    sudo -v || { print_red "This installer needs sudo."; exit 1; }
+    # sudo -v can ask for a password even where every command is allowed without one
+    sudo -n true 2>/dev/null || sudo -v || { print_red "This installer needs sudo."; exit 1; }
     ( while kill -0 $$ 2>/dev/null; do sudo -n true 2>/dev/null; sleep 50; done ) &
 }
 
@@ -201,17 +202,25 @@ ask_yes_no() {
     fi
 }
 
+# A last line without a newline would be joined to the next line appended
+end_with_newline() {
+    if [ -s "$1" ] && [ -n "$(tail -c1 "$1")" ]; then
+        if [ -w "$1" ]; then echo >> "$1"; else echo | sudo tee -a "$1" >/dev/null; fi
+    fi
+}
+
 # Clone, or update in place. Plain `git clone` fails when the dir exists.
 clone_or_update() {
     local url="$1"
-    local branch="$2"     # may be empty for the repo default
+    local branch="$2"     # a branch or a tag; may be empty for the repo default
     local dest="$3"
     local name
     name="$(basename "$dest")"
 
     if [ -d "$dest/.git" ]; then
         print_italic "  $name already present, updating"
-        run_with_progress "Fetching $name" 20 git -C "$dest" fetch --all --prune
+        local updated=true        # judged by the checkout or pull below: a tag that is already here needs no network
+        run_with_progress "Fetching $name" 20 git -C "$dest" fetch --prune --tags origin
 
         # patch_* below edits tracked files, so --ff-only would refuse and the robot
         # would silently keep old code. Shelve, fast-forward, restore.
@@ -223,29 +232,53 @@ clone_or_update() {
             else
                 print_red "  Could not shelve local changes in $dest"
                 print_red "  $name NOT updated: it keeps the code already on disk"
+                INSTALL_ERRORS="${INSTALL_ERRORS}  - $name was not updated\n"
                 return 0
             fi
         fi
 
-        if [ -n "$branch" ]; then
-            git -C "$dest" checkout "$branch" >/dev/null 2>&1
-        fi
-
-        if git -C "$dest" pull --ff-only >/dev/null 2>&1; then
-            print_green "  Updated $name"
+        if [ -n "$branch" ] && git -C "$dest" rev-parse -q --verify "refs/tags/$branch" >/dev/null; then
+            # a pinned tag: check it out, there is nothing to pull
+            if git -C "$dest" checkout -q "$branch" >/dev/null 2>&1; then
+                print_green "  $name at $branch"
+            else
+                updated=false
+                print_red "  Could not check out $branch in $name: it keeps the code already on disk"
+                print_red "    inspect with: git -C $dest status"
+            fi
         else
-            print_red "  Could not fast-forward $name: it keeps the code already on disk"
-            print_red "    inspect with: git -C $dest status"
+            if { [ -z "$branch" ] || git -C "$dest" checkout "$branch" >/dev/null 2>&1; } &&
+               git -C "$dest" pull --ff-only >/dev/null 2>&1; then
+                print_green "  Updated $name"
+            else
+                updated=false
+                print_red "  Could not fast-forward $name: it keeps the code already on disk"
+                print_red "    inspect with: git -C $dest status"
+            fi
         fi
+        [ "$updated" = true ] || INSTALL_ERRORS="${INSTALL_ERRORS}  - $name was not updated (details in $INSTALL_LOG)\n"
 
         if [ "$stashed" -eq 1 ]; then
             if git -C "$dest" stash pop -q >/dev/null 2>&1; then
                 print_green "  Restored local changes to $name"
             else
+                # keep every local change that fits; only the clashing files take the update
+                local clash
+                clash=$(git -C "$dest" diff --name-only --diff-filter=U)
+                while IFS= read -r file; do
+                    [ -n "$file" ] || continue
+                    if git -C "$dest" cat-file -e "HEAD:$file" 2>/dev/null; then
+                        git -C "$dest" checkout -q HEAD -- "$file"
+                        print_red "  Your changes to $file clash with the update; it now has the updated version"
+                        case "$file" in */config/*) INSTALL_ERRORS="${INSTALL_ERRORS}  - your changes to $file were not kept (git -C $dest stash show -p)\n" ;; esac
+                    else
+                        git -C "$dest" rm -q -f --cached -- "$file" >/dev/null 2>&1
+                        rm -f "${dest:?}/$file"
+                        print_italic "  $file was removed by the update"
+                    fi
+                done <<< "$clash"
                 git -C "$dest" reset -q
-                git -C "$dest" checkout -- . >/dev/null 2>&1
-                print_red "  Local changes to $name clash with the update; left stashed"
-                print_red "    recover with: git -C $dest stash list; git -C $dest stash pop"
+                print_yellow "  A copy of all your changes is kept: git -C $dest stash show -p"
             fi
         fi
         return 0
@@ -269,6 +302,8 @@ clone_or_update() {
     print_green "  Successfully cloned $name"
     return 0
 }
+
+package_installed() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q 'ok installed'; }
 
 try_install_package() {
     local package=$1

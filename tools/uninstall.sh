@@ -77,7 +77,7 @@ confirm() {
     local yn
     while true; do
         printf "%s [y/n]: " "$1"
-        read -r yn
+        read -r yn || [ -n "$yn" ] || { echo; print_red "No answer to read; use -y to go ahead without questions."; exit 1; }
         case "$yn" in
             [Yy]*) return 0 ;;
             [Nn]*) return 1 ;;
@@ -114,6 +114,20 @@ remove_lines() {
     done
 }
 
+# Names (extended regex, whole name) of the packages the chosen options remove, for the
+# leftover-config purge at the end: a removed package from anything else keeps its config.
+rc_patterns() {
+    local p=()
+    [ "$DO_ROS" = true ]       && p+=('ros-.*' 'ros2-apt-source' 'python3-(colcon|ros|catkin)-?.*' 'python3-vcstool')
+    [ "$DO_REALSENSE" = true ] && p+=('librealsense2.*' 'ros-[a-z]+-(lib)?realsense2.*')
+    # JetPack's own packages and CUDA; the L4T base packages (nvidia-l4t-*) are never matched
+    [ "$DO_JETPACK" = true ]   && p+=('nvidia-jetpack.*' 'cuda-.*' 'libcudnn.*' 'cudnn.*' 'libnvinfer.*' \
+                                      'libnvonnxparsers.*' 'tensorrt.*' 'nvidia-container.*' 'nsight-.*' 'vpi[0-9].*' 'libnvvpi.*')
+    [ "$DO_DOCKER" = true ]    && p+=('docker-ce.*' 'containerd\.io' 'docker-buildx-plugin' 'docker-compose-plugin')
+    local IFS='|'
+    echo "(${p[*]})"
+}
+
 #########################################################################
 #                          UNINSTALL PROCESS                            #
 #########################################################################
@@ -126,7 +140,7 @@ print_boldred "This removes the Rover Robotics services and system setup from th
 [ "$DO_DOCKER" = true ]    && print_boldred "  + Docker"
 [ "$DO_WORKSPACE" = false ] && print_boldred "The workspace is kept; add --workspace to remove it too."
 confirm "Are you sure you would like to uninstall?" || { echo "Nothing was changed."; exit 0; }
-sudo -v || { print_red "This needs sudo."; exit 1; }
+sudo -n true 2>/dev/null || sudo -v || { print_red "This needs sudo."; exit 1; }
 echo ""
 
 # --- services and watchdogs ------------------------------------------------
@@ -155,10 +169,17 @@ remove_files /usr/sbin/roverrobotics /usr/sbin/enablecan /usr/sbin/can-watchdog 
              /usr/local/sbin/reset_realsense_usb.sh /usr/local/sbin/reset_bno055_usb.sh \
              /usr/sbin/gps-watchdog /usr/local/sbin/gps-probe /usr/local/sbin/rover-gps-active \
              /usr/local/sbin/reset_ublox_usb.sh /etc/cyclonedds/rover.xml \
+             /etc/sysctl.d/60-rover-ros.conf "$WORKSPACE_DIR/.rover_setup_backup/rmw_choice" \
              /usr/sbin/rover-zenohd /etc/zenoh/rover_router.json5 /etc/zenoh/rover_session.json5 \
              /etc/sudoers.d/rover-realsense /etc/sudoers.d/rover-bno055 /etc/sudoers.d/rover-ublox \
              /etc/modules-load.d/gs_usb.conf /etc/apt/apt.conf.d/90rover-installer-lock-wait \
              "$HOME/rover_setup.log"
+
+# lingering that setup_rover.sh switched on; the Docker robot (roverrobotics_ros2_docker) needs it too
+if [ -e "$WORKSPACE_DIR/.rover_setup_backup/linger" ]; then
+    [ -f /etc/systemd/system/rover-docker.service ] || [ -f "$HOME/.config/roverrobotics/docker.env" ] || sudo loginctl disable-linger "$(id -un)"
+    rm -f "$WORKSPACE_DIR/.rover_setup_backup/linger"
+fi
 
 # --- udev rules -------------------------------------------------------------
 reload_udev=false
@@ -210,13 +231,17 @@ if [ "$DO_REALSENSE" = true ]; then
     echo ""
     if confirm "Remove the librealsense SDK?"; then
         print_bold "librealsense"
-        # built from source on a Jetson: no package owns these files
+        # built from source on a Jetson: no package owns these files. rs-*: only the SDK's own tools
+        rs_tools=()
+        for f in /usr/local/bin/rs-*; do
+            if [ "${f##*/}" = rs-embed ] || ldd "$f" 2>/dev/null | grep -q librealsense2; then rs_tools+=("$f"); fi
+        done
         remove_files /usr/local/lib/librealsense2.so* /usr/local/lib/librealsense2-gl.so* \
                      /usr/local/lib/librealsense-file.a /usr/local/lib/librsutils.a \
                      /usr/local/include/librealsense2 /usr/local/include/librealsense2-gl \
                      /usr/local/lib/cmake/realsense2 /usr/local/lib/cmake/realsense2-gl \
                      /usr/local/lib/pkgconfig/realsense2.pc /usr/local/lib/pkgconfig/realsense2-gl.pc \
-                     /usr/local/bin/realsense-viewer /usr/local/bin/rs-* \
+                     /usr/local/bin/realsense-viewer "${rs_tools[@]}" \
                      "$HOME/librealsense_build" "$HOME/libuvc_installation.sh"
         sudo ldconfig
         for rule in 99-realsense-libusb.rules 99-realsense-d4xx-mipi-dfu.rules; do
@@ -232,6 +257,12 @@ if [ "$DO_REALSENSE" = true ]; then
             sudo apt-get purge -y $pkgs && print_green "Removed packages: ${pkgs//$'\n'/ }"
         fi
         remove_files /etc/apt/sources.list.d/librealsense.list /etc/apt/keyrings/librealsense.pgp
+        # the ROS wrapper cannot build without the SDK, and would fail every later colcon build:
+        # its source stays (it may hold your changes), but colcon skips it
+        [ -d "$WORKSPACE_DIR/src/realsense-ros" ] && touch "$WORKSPACE_DIR/src/realsense-ros/COLCON_IGNORE"
+        remove_files "$WORKSPACE_DIR"/build/realsense2_* "$WORKSPACE_DIR"/install/realsense2_*
+    else
+        DO_REALSENSE=false
     fi
 fi
 
@@ -246,12 +277,17 @@ if [ "$DO_ROS" = true ]; then
             sudo apt-get purge -y "ros-$d-*"
             remove_lines "$HOME/.bashrc" "source /opt/ros/$d/setup.bash"
         done
-        for p in ros-dev-tools python3-colcon-common-extensions python3-colcon-clean python3-rosdep python3-vcstool; do
+        for p in ros-dev-tools python3-colcon-common-extensions python3-colcon-clean python3-rosdep python3-vcstool \
+                 ros2-apt-source; do
             dpkg -s "$p" >/dev/null 2>&1 && sudo apt-get purge -y "$p"
         done
         remove_lines "$HOME/.bashrc" "source /usr/share/colcon_argcomplete/hook/colcon-argcomplete.bash"
         remove_files /etc/apt/sources.list.d/ros2.list /usr/share/keyrings/ros-archive-keyring.gpg \
                      /etc/ros/rosdep "$HOME/.ros" /opt/ros
+        # a kept workspace needs its dependencies and a build again after ROS is reinstalled
+        [ -d "$WORKSPACE_DIR" ] && mkdir -p "$WORKSPACE_DIR/.rover_setup_backup" && touch "$WORKSPACE_DIR/.rover_setup_backup/build_needed"
+    else
+        DO_ROS=false
     fi
 fi
 
@@ -269,6 +305,8 @@ if [ "$DO_JETPACK" = true ]; then
         # shellcheck disable=SC2016
         remove_lines "$HOME/.bashrc" 'export PATH=/usr/local/cuda/bin:$PATH' \
                                      'export LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH'
+    else
+        DO_JETPACK=false
     fi
 fi
 
@@ -282,6 +320,8 @@ if [ "$DO_DOCKER" = true ]; then
             dpkg -s "$p" >/dev/null 2>&1 && sudo apt-get purge -y "$p"
         done
         remove_files /etc/apt/sources.list.d/docker.list /etc/apt/keyrings/docker.gpg
+    else
+        DO_DOCKER=false
     fi
 fi
 
@@ -290,8 +330,11 @@ if [ "$DO_ROS" = true ] || [ "$DO_JETPACK" = true ] || [ "$DO_DOCKER" = true ] |
     echo ""
     print_bold "Removing packages nothing needs any more"
     sudo apt-get autoremove --purge -y
-    # config files of removed packages, and the downloaded .deb files (several GB after JetPack and ROS)
-    rc=$(dpkg -l | awk '/^rc/ {print $2}')
+    # config files left by packages removed (not purged) that belong to what was removed
+    # here, and the downloaded .deb files (several GB after JetPack and ROS). Other
+    # removed packages keep their configuration: they are not ours to purge.
+    rc=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 == "rc" {print $2}' \
+         | grep -xE "$(rc_patterns)")
     if [ -n "$rc" ]; then
         # shellcheck disable=SC2086
         sudo dpkg --purge $rc >/dev/null 2>&1 && print_green "Removed leftover config of: ${rc//$'\n'/ }"

@@ -53,7 +53,14 @@ install_librealsense() {
         print_italic "  Jetson detected: building librealsense from source"
 
         if command -v realsense-viewer >/dev/null 2>&1; then
-            ask_yes_no "librealsense already appears installed.\nRebuild it (the longest step)?" no rs_rebuild
+            # the pinned realsense-ros does not build against an older SDK
+            local have rs_default=no
+            have=$(sed -n 's/^Version: *//p' /usr/local/lib/pkgconfig/realsense2.pc 2>/dev/null)
+            if [ "$(printf '%s\n' "${have:-0}" "${LIBREALSENSE_VERSION#v}" | sort -V | head -n1)" != "${LIBREALSENSE_VERSION#v}" ]; then
+                rs_default=yes
+                print_yellow "  librealsense ${have:-of unknown version} is older than $LIBREALSENSE_VERSION, which the ROS wrapper needs"
+            fi
+            ask_yes_no "librealsense already appears installed.\nRebuild it (the longest step)?" $rs_default rs_rebuild
             # shellcheck disable=SC2154  # rs_rebuild is set by ask_yes_no
             if [ "$rs_rebuild" != true ]; then
                 print_green "  keeping the existing librealsense install"
@@ -84,10 +91,24 @@ install_librealsense() {
             print_yellow "  CUDA not found, building without it"
         fi
 
+        # the pinned release (LIBREALSENSE_VERSION in setup_rover.sh), not master
         cd "$HOME" || return 1
         wget -qO libuvc_installation.sh \
-            https://github.com/IntelRealSense/librealsense/raw/master/scripts/libuvc_installation.sh || {
-            print_red "  Could not download libuvc_installation.sh"; return 1; }
+            "$LIBREALSENSE_REPO/raw/$LIBREALSENSE_VERSION/scripts/libuvc_installation.sh" || {
+            print_red "  Could not download libuvc_installation.sh ($LIBREALSENSE_VERSION)"; return 1; }
+
+        # Intel's script builds whatever master is that day (it downloads master.zip), even
+        # from a release tag; build the same release instead. Unpinned is no fallback.
+        local rs_src="librealsense-${LIBREALSENSE_VERSION#v}"
+        sed -i -e "s|^wget .*/archive/master\\.zip\$|wget -O master.zip $LIBREALSENSE_REPO/archive/refs/tags/$LIBREALSENSE_VERSION.zip|" \
+               -e "s|librealsense-master|$rs_src|" libuvc_installation.sh
+        if ! grep -q "/archive/refs/tags/$LIBREALSENSE_VERSION\.zip\$" libuvc_installation.sh || \
+           grep -qE 'archive/master|librealsense-master' libuvc_installation.sh; then
+            print_red "  Could not pin the librealsense source to $LIBREALSENSE_VERSION in"
+            print_red "  libuvc_installation.sh; upstream may have changed"
+            return 1
+        fi
+        print_italic "  librealsense $LIBREALSENSE_VERSION"
 
         sed -i "s|cmake \\.\\./.*|cmake ../ -DFORCE_LIBUVC=true -DCMAKE_BUILD_TYPE=release -DBUILD_EXAMPLES=true -DBUILD_GRAPHICAL_EXAMPLES=true -DBUILD_WITH_CUDA=$cuda|" \
             libuvc_installation.sh
@@ -175,13 +196,23 @@ install_realsense_ros() {
     if [ "$IS_TEGRA" != true ] && \
        sudo apt-get install -y "ros-$ROS_DISTRO-realsense2-camera" >/dev/null 2>&1; then
         print_green "  ros-$ROS_DISTRO-realsense2-camera installed from apt"
+        # the ROS packages carry no udev rules, so only a logged-in desktop user could open the camera
+        if curl -fsSL "$LIBREALSENSE_REPO/raw/$LIBREALSENSE_VERSION/config/99-realsense-libusb.rules" -o /tmp/99-realsense-libusb.rules; then
+            sudo install -m 644 /tmp/99-realsense-libusb.rules /etc/udev/rules.d/99-realsense-libusb.rules
+            rm -f /tmp/99-realsense-libusb.rules
+            sudo udevadm control --reload-rules >/dev/null 2>&1; sudo udevadm trigger >/dev/null 2>&1
+        else
+            print_yellow "  Could not download the camera's udev rules; the boot service may not be able to open it"
+        fi
         return 0
     fi
 
     print_italic "  building realsense-ros in the workspace"
     mkdir -p "$WORKSPACE_DIR/src"
-    clone_or_update "$REALSENSE_ROS_REPO" "$REALSENSE_ROS_BRANCH" \
+    clone_or_update "$REALSENSE_ROS_REPO" "$REALSENSE_ROS_VERSION" \
                     "$WORKSPACE_DIR/src/realsense-ros"
+    rm -f "$WORKSPACE_DIR/src/realsense-ros/COLCON_IGNORE"     # left by tools/uninstall.sh --realsense
+    require_source realsense-ros
 
     # A workspace build leaves the messages out of /opt, so anything that loads
     # typesupport only from there cannot see the camera's services or actions.

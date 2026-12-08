@@ -4,6 +4,9 @@
 
 valid_domain_id() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -le 101 ]; }
 
+# end of input (cron, ssh without a terminal): asking again would never end
+no_input() { echo; print_red "No answer to read. Give the options on the command line with -y (see --help)."; exit 1; }
+
 offer_ros_install() {
     local d="$1"
     if [ "$ASSUME_YES" = true ] && [ "$ARG_INSTALL_ROS" != true ]; then
@@ -87,7 +90,8 @@ select_robot_type() {
     # Honour --robot without prompting.
     if [ -n "$ARG_ROBOT" ]; then
         case "$ARG_ROBOT" in
-            mini_2wd|mini|miti_65|miti|zero|pro|max|mega) device_type="$ARG_ROBOT"; return ;;
+            mini|miti|zero|pro|max|mega) device_type="$ARG_ROBOT"; return ;;
+            mini_2wd|miti_65) print_red "The $ARG_ROBOT is no longer supported by this installer."; exit 1 ;;
             *) print_red "Unknown robot type: $ARG_ROBOT"; usage; exit 1 ;;
         esac
     fi
@@ -99,53 +103,45 @@ select_robot_type() {
 
     if [ "$USE_WHIPTAIL" = true ]; then
         choice=$(
-            whiptail --backtitle "$WT_BACK" --title "Step 1 of 4 · Robot" --menu "Which rover is this?\n\nArrow keys to move, Enter to select, Esc to cancel." 20 64 8 \
-                "1" "Mini 2WD   ·  2WD, serial" \
-                "2" "Mini       ·  4WD, CAN" \
-                "3" "MITI 65    ·  4WD, CAN" \
-                "4" "MITI       ·  4WD, CAN" \
-                "5" "Zero       ·  2WD, serial" \
-                "6" "Pro        ·  serial" \
-                "7" "MAX        ·  4WD, CAN (13 or 15 inch wheels)" \
-                "8" "MEGA       ·  4WD, CAN" \
+            whiptail --backtitle "$WT_BACK" --title "Step 1 of 4 · Robot" --menu "Which rover is this?\n\nArrow keys to move, Enter to select, Esc to cancel." 18 64 6 \
+                "1" "Mini       ·  4WD, CAN" \
+                "2" "MITI       ·  4WD, CAN" \
+                "3" "Zero       ·  2WD, serial" \
+                "4" "Pro        ·  serial" \
+                "5" "MAX        ·  4WD, CAN (13 or 15 inch wheels)" \
+                "6" "MEGA       ·  4WD, CAN" \
                 3>&1 1>&2 2>&3
         )
         [ $? -ne 0 ] && echo "Cancelled." && exit 1
 
         case "$choice" in
-            1) device_type="mini_2wd" ;;
-            2) device_type="mini" ;;
-            3) device_type="miti_65" ;;
-            4) device_type="miti" ;;
-            5) device_type="zero" ;;
-            6) device_type="pro" ;;
-            7) device_type="max" ;;
-            8) device_type="mega" ;;
+            1) device_type="mini" ;;
+            2) device_type="miti" ;;
+            3) device_type="zero" ;;
+            4) device_type="pro" ;;
+            5) device_type="max" ;;
+            6) device_type="mega" ;;
         esac
 
     else
         # fallback CLI menu
         while true; do
             echo "Select Rover Type:"
-            echo "1) Mini 2WD"
-            echo "2) Mini (4WD)"
-            echo "3) Miti 65"
-            echo "4) Miti"
-            echo "5) Zero"
-            echo "6) Pro"
-            echo "7) Max"
-            echo "8) Mega"
-            read -r -p "Enter choice: " choice
+            echo "1) Mini"
+            echo "2) Miti"
+            echo "3) Zero"
+            echo "4) Pro"
+            echo "5) Max"
+            echo "6) Mega"
+            read -r -p "Enter choice: " choice || [ -n "$choice" ] || no_input
 
             case "$choice" in
-                1) device_type="mini_2wd"; break ;;
-                2) device_type="mini"; break ;;
-                3) device_type="miti_65"; break ;;
-                4) device_type="miti"; break ;;
-                5) device_type="zero"; break ;;
-                6) device_type="pro"; break ;;
-                7) device_type="max"; break ;;
-                8) device_type="mega"; break ;;
+                1) device_type="mini"; break ;;
+                2) device_type="miti"; break ;;
+                3) device_type="zero"; break ;;
+                4) device_type="pro"; break ;;
+                5) device_type="max"; break ;;
+                6) device_type="mega"; break ;;
                 *) echo "Invalid choice." ;;
             esac
         done
@@ -189,7 +185,7 @@ select_max_variant() {
             echo "Which wheels are fitted to this MAX?"
             echo "1) 13 inch   (max_130)"
             echo "2) 15 inch   (max_150)"
-            read -r -p "Enter choice: " choice
+            read -r -p "Enter choice: " choice || [ -n "$choice" ] || no_input
             case "$choice" in
                 1) max_variant="max_130"; break ;;
                 2) max_variant="max_150"; break ;;
@@ -211,7 +207,9 @@ select_gamepad() {
     fi
 
     if [ "$ASSUME_YES" = true ]; then
-        gamepad="ps5"     # same as upstream, so -y without -g changes nothing
+        # -y without -g keeps the installed choice; ps5 is upstream's default
+        gamepad="ps5"
+        grep -qs "/ps4_controller.launch.py" "$ROVER_ROS2_DIR/roverrobotics_driver/launch/${device_type}_teleop.launch.py" && gamepad="ps4"
         return
     fi
 
@@ -232,7 +230,7 @@ select_gamepad() {
             echo "Which controller will you drive this rover with?"
             echo "1) PS4 / DualShock 4"
             echo "2) PS5 / DualSense"
-            read -r -p "Enter choice: " choice
+            read -r -p "Enter choice: " choice || [ -n "$choice" ] || no_input
             case "$choice" in
                 1) gamepad="ps4"; break ;;
                 2) gamepad="ps5"; break ;;
@@ -255,6 +253,14 @@ select_components() {
     # Jetsons, which kills the gamepad, so Cyclone is the default where that was measured
     rmw_choice=fastdds
     [ "$IS_TEGRA" = true ] && rmw_choice=cyclone
+    # a re-run keeps the middleware set up before, unless another is chosen
+    # (Fast DDS is the ROS default and leaves no line in ~/.bashrc, so the choice is also saved)
+    case "$(grep -oE '^export RMW_IMPLEMENTATION=rmw_[a-z]+' ~/.bashrc 2>/dev/null | tail -1)$(cat "$RMW_SAVED" 2>/dev/null)" in
+        *rmw_cyclonedds*) rmw_choice=cyclone ;;
+        *rmw_zenoh*)      rmw_choice=zenoh ;;
+        *rmw_fastrtps*)   rmw_choice=fastdds ;;
+        cyclone|fastdds|zenoh) rmw_choice=$(cat "$RMW_SAVED") ;;
+    esac
     install_gps=false
 
     if [ "$ASSUME_YES" = true ]; then
@@ -383,7 +389,7 @@ select_components() {
 # ROS_DOMAIN_ID: the flag, else the one already in ~/.bashrc, else ask (empty = ROS default 0)
 select_domain_id() {
     local existing
-    existing=$(grep -oE '^export ROS_DOMAIN_ID=[0-9]+' ~/.bashrc 2>/dev/null | tail -1 | cut -d= -f2)
+    existing=$(grep -oE "^export ROS_DOMAIN_ID=[\"']?[0-9]+" ~/.bashrc 2>/dev/null | tail -1 | grep -oE '[0-9]+$')
     ros_domain_id="$existing"
     if [ -n "$ARG_DOMAIN" ]; then
         ros_domain_id="$ARG_DOMAIN"
@@ -400,7 +406,8 @@ same network. Use a different number (0-101) for each robot.
 Leave empty for the ROS default (0)." 13 72 "$existing" 3>&1 1>&2 2>&3) \
                 || { echo "Cancelled. Nothing was changed."; exit 0; }
         else
-            read -r -p "ROS_DOMAIN_ID for this robot, 0-101 (empty = ROS default)${existing:+ [$existing]}: " answer
+            read -r -p "ROS_DOMAIN_ID for this robot, 0-101 (empty = ROS default)${existing:+ [$existing]}: " answer || [ -n "$answer" ] ||
+                [ -z "$existing" ] || valid_domain_id "$existing" || no_input
             answer=${answer:-$existing}
         fi
         if [ -z "$answer" ] || valid_domain_id "$answer"; then

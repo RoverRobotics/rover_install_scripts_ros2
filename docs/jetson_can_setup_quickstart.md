@@ -7,7 +7,7 @@ candleLight-family adapter (USB ID `1d50:606f`), VESC on classic CAN at 500 kbps
 
 ```bash
 uname -r                                   # 5.15.x-tegra
-zcat /proc/config.gz | grep CAN_GS_USB     # "not set" -> build needed
+zcat /proc/config.gz | grep CAN_GS_USB     # "not set" -> build needed; =m or =y (JetPack 7) -> go to step 4
 ls /lib/modules/$(uname -r)/build          # headers must exist; else apt install nvidia-l4t-kernel-headers
 ```
 
@@ -36,106 +36,23 @@ lsmod | grep gs_usb
 
 The `tainting kernel: signature missing` warning is expected for OOT modules.
 
-## 4. udev rule for stable name
-
-Source file already in the repo at `udev/99-can-usb.rules`:
-
-```
-SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", NAME="rovercan"
-```
-
-Install and reload:
+## 4. Stable name, enablecan and can.service
 
 ```bash
-sudo cp ~/rover_install_scripts_ros2/udev/99-can-usb.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules
-```
-
-Unplug/replug the adapter to trigger the rename. Verify with `ip -br link show type can` - expect `rovercan DOWN`.
-
-Details that matter (check before changing them):
-- `NAME="rovercan"` is what performs the rename. udev renames network interfaces
-  via `NAME=` (see `man udev`); the `net_setup_link` builtin is the separate
-  predictable-naming mechanism and does not gate an explicit `NAME=`.
-- Matching uses `ATTRS{}` (sysfs walk), not `ENV{}`. `ENV{ID_NET_DRIVER}` isn't
-  populated until `80-net-setup-link.rules` runs, so `ATTRS{}` is order-independent.
-- An interface cannot be renamed while it is up. If the adapter is already up
-  under a `canN` name, `ip link set <canN> down` first, then re-trigger udev.
-
-## 5. Fixed enablecan
-
-Replace `/usr/sbin/enablecan`:
-
-```bash
-#!/bin/bash
-set -e
-IFACE=rovercan
-for i in {1..30}; do
-  ip link show "$IFACE" &>/dev/null && break
-  sleep 0.5
-done
-if ! ip link show "$IFACE" &>/dev/null; then
-  echo "enablecan: $IFACE not found after 15s" >&2
-  exit 1
-fi
-ip link set "$IFACE" down 2>/dev/null || true
-ip link set "$IFACE" type can bitrate 500000
-ip link set "$IFACE" up
-```
-
-`sudo chmod +x /usr/sbin/enablecan` after writing.
-
-Watch out for:
-- **Don't** leave `sudo` inside the script. Systemd runs it as root already.
-- **Don't** skip the `ip link set down` before `type can bitrate ...` or you get
-  `RTNETLINK: Device or resource busy` on re-runs.
-- **Don't** use `fd on`/`dbitrate` - the candleLight adapter (VID 1d50/PID 606f) is
-  classic-CAN only. Verify with `ip -details link show rovercan`: no `dtseg*` ranges
-  means no FD.
-- The wait loop is needed because udev-driven rename can race with service start.
-
-## 6. Install and enable service
-
-Write `/etc/systemd/system/can.service`:
-
-```ini
-[Unit]
-Description=Bring up CAN interface
-After=network.target
-Wants=network.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/sbin/enablecan
-RemainAfterExit=true
-TimeoutStartSec=45
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Then:
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now can.service
-systemctl status can.service --no-pager
+cd ~/rover_install_scripts_ros2 && ./jetson/setup_jetson_can.sh
 ip -br link show rovercan    # expect UP,LOWER_UP,ECHO (interface only, not the VESCs)
 ```
 
-`Type=oneshot` + `RemainAfterExit=true` is intentional - the script exits after
-bringing the link up; we want the service to stay "active" afterward. `Restart=on-failure`
-covers the case where the USB adapter enumerates late and enablecan's wait loop times
-out on one attempt.
+This installs the same files as `setup_rover.sh`. Do not write them by hand: an older copy
+would replace the installer's version. (The script also does steps 1-3 when they are needed.)
 
-## 7. ROS config
+## 5. ROS config
 
 `device_port: "rovercan"` in the active robot config under
 `~/rover_workspace/src/roverrobotics_ros2/roverrobotics_driver/config/<model>_config.yaml`.
 Rebuild: `cd ~/rover_workspace && colcon build` (without `--symlink-install`, like `setup_rover.sh`).
 
-## 8. Reboot test
+## 6. Reboot test
 
 ```bash
 sudo reboot
@@ -156,8 +73,9 @@ candump rovercan             # VESC telemetry streaming
   `candump rovercan`; no frames means check VESC power, wiring polarity, 120 ohm
   termination, and that the VESC is configured for 500k classic CAN (not FD).
 - **Swapping adapters**: any `1d50:606f` device matches the rule - plug-and-play
-  interchangeable. Different VID/PID? Edit the rule or add a second line.
-- **Different bitrate**: change `500000` in `/usr/sbin/enablecan`.
+  interchangeable. Different VID/PID? Change `CAN_VID` / `CAN_PID` in
+  `lib/can.sh` and run the script again.
+- **Different bitrate**: change `CAN_BITRATE` in `lib/can.sh` and run the script again.
 - **Rule debug**: `udevadm test /sys/class/net/canN` shows what rules fire and what
   env vars are set. Look for a line naming your rule file - its absence means no
   match. `systemd v249` (shipped on this L4T) does **not** have `udevadm verify`;

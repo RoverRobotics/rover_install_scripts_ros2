@@ -15,8 +15,10 @@ if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
 # Already up and receiving: leave it alone. A USB reset of an adapter that is running
 # can wedge it until it is physically replugged.
 state=$(ip -brief link show "$IFACE" 2>/dev/null | awk '{print $2}')
-cstate=$(ip -details link show "$IFACE" 2>/dev/null | grep -o 'can state [A-Z-]*' | awk '{print $3}')
-if [ "$state" = "UP" ] && [ "$cstate" != "BUS-OFF" ] && timeout 2 candump -n 1 "$IFACE" >/dev/null 2>&1; then
+cstate=$(ip -details link show "$IFACE" 2>/dev/null | grep -oE 'can (<[^>]*> )?state [A-Z-]+' | awk '{print $NF}')
+# Not if a test left it in listen-only or loopback mode: it receives, but the robot cannot transmit.
+if [ "$state" = "UP" ] && [ "$cstate" != "BUS-OFF" ] &&
+   ! ip -details link show "$IFACE" | grep -qE 'LISTEN-ONLY|LOOPBACK' && timeout 2 candump -n 1 "$IFACE" >/dev/null 2>&1; then
   echo "enablecan: $IFACE is already up and receiving; adapter left as it is"
   exit 0
 fi
@@ -72,6 +74,8 @@ fi
 configure_and_up() {
   # bitrate cannot be changed while the interface is up
   $SUDO ip link set down "$IFACE" 2>/dev/null
+  # ip keeps the modes it is not told to change, and a test may have left one of these on
+  $SUDO ip link set "$IFACE" type can loopback off listen-only off 2>/dev/null
 
   local mode
   if $SUDO ip link set "$IFACE" type can bitrate "$BITRATE" sjw 2 \

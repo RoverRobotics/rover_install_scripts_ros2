@@ -13,7 +13,7 @@ WorkingDirectory=@HOME@
 ExecCondition=/usr/local/sbin/rover-gps-active
 ExecStartPre=-/usr/bin/sudo -n /usr/local/sbin/reset_ublox_usb.sh
 # the receiver may enumerate late at boot or after the reset
-ExecStartPre=/bin/bash -c 'for i in $(seq 30); do [ -e /dev/ublox-gps ] && exit 0; sleep 1; done; echo "rover-ublox: /dev/ublox-gps not found"; exit 1'
+ExecStartPre=/bin/bash -c 'trap "exit 1" INT TERM; for i in $(seq 30); do [ -e /dev/ublox-gps ] && exit 0; sleep 1; done; echo "rover-ublox: /dev/ublox-gps not found"; exit 1'
 ExecStart=/bin/bash -c 'source /opt/ros/@ROS_DISTRO@/setup.bash && source @WORKSPACE_DIR@/install/setup.bash && exec ros2 launch roverrobotics_driver gps.launch.py'
 Restart=always
 # a missing receiver backs off through the 30 s device wait below, not through

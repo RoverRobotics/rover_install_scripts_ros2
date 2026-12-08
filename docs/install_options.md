@@ -153,6 +153,10 @@ How it installs depends on the computer:
 
 Intel publishes no arm64 debs, which is why a Jetson has to build the SDK.
 
+The source builds use fixed releases, not a moving branch: `LIBREALSENSE_VERSION` and
+`REALSENSE_ROS_VERSION` at the top of `setup_rover.sh` (raise them together; realsense-ros
+4.X.Y needs librealsense 2.X).
+
 On the workspace path, `ros-$ROS_DISTRO-realsense2-camera-msgs` is also installed
 from apt. A workspace build leaves the message libraries under
 `install/realsense2_camera_msgs/`, and a client that loads typesupport only from

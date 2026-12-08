@@ -263,14 +263,21 @@ info "Fetching sources at $SRC_TAG"
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
+# sources from another tag (--tag, or a new kernel) are fetched again
+if [[ "$(cat source_tag 2>/dev/null || true)" != "$SRC_TAG" ]]; then
+  rm -f ./*.c hid-ids.h
+  echo "$SRC_TAG" > source_tag
+fi
+
 fetch() {
   local path="$1" dest
   dest="$(basename "$path")"
-  if [[ -f "$dest" ]]; then
+  if [[ -s "$dest" ]]; then
     ok "$dest already present (delete it to re-fetch)"
   else
-    wget -q "$SRC_BASE/$SRC_TAG/$path" -O "$dest" \
-      || { rm -f "$dest"; fail "Could not download $path at $SRC_TAG"; }
+    wget -q "$SRC_BASE/$SRC_TAG/$path" -O "$dest.new" \
+      || { rm -f "$dest.new"; fail "Could not download $path at $SRC_TAG"; }
+    mv "$dest.new" "$dest"
     ok "$dest ($(wc -l < "$dest") lines)"
   fi
 }
@@ -418,7 +425,9 @@ ok "udev rules reloaded"
 if [[ $DO_LOAD -eq 0 ]]; then
   echo
   ok "Installed but not loaded."
-  echo "  Load it with: sudo modprobe $PAD_MOD"
+  echo "  Load it with: sudo modprobe $PAD_MOD (it also loads at the next boot)"
+  warn "Loading it changes the gamepad button map, the e-stop button included. Run"
+  warn "./setup_rover.sh with --no-jp6 for this driver, and test the buttons before driving."
   exit 0
 fi
 
@@ -433,7 +442,8 @@ warn "THIS CHANGES THE GAMEPAD BUTTON MAP."
 warn "hid-generic numbers buttons in HID descriptor order; $PAD_MOD maps them"
 warn "semantically, so indices move. On a rover that means the e-stop button"
 warn "moves, and an axis that rests at -1.0 can land on angular.z."
-warn "Re-measure the map by pressing buttons before driving anything."
+warn "Run ./setup_rover.sh with --no-jp6 for this driver, and re-measure the map by"
+warn "pressing buttons before driving anything."
 echo
 
 sudo modprobe "$PAD_MOD" || fail "modprobe $PAD_MOD failed. Check: sudo dmesg | tail -20"

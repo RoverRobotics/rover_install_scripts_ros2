@@ -5,6 +5,7 @@ UNIT=rover-realsense.service
 PROBE=/usr/local/sbin/realsense-probe
 SETTLE=15
 WAIT=6
+QUIET=/run/rover-realsense-watchdog.quiet
 
 # no camera fitted, or the unit is stopped on purpose: nothing to do
 lsusb | grep -qiE '8086:0b[0-9a-f]{2}' || exit 0
@@ -28,9 +29,23 @@ source /opt/ros/@ROS_DISTRO@/setup.bash >/dev/null 2>&1
 # shellcheck source=/dev/null
 source @WORKSPACE_DIR@/install/setup.bash   >/dev/null 2>&1
 
-"$PROBE" "$TOPIC" "$WAIT" && exit 0
+# as the node's user: Fast DDS shared memory does not deliver its messages to root
+probe() { runuser -u @USER@ -- "$PROBE" "$TOPIC" "$WAIT"; }
+probe && { rm -f "$QUIET"; exit 0; }
 sleep 3
-"$PROBE" "$TOPIC" "$WAIT" && exit 0
+probe && { rm -f "$QUIET"; exit 0; }
+
+# restarted or stopped while the probes ran (the installer, an operator): judge the new start next time
+[ "$(systemctl show "$UNIT" -p ActiveEnterTimestampMonotonic --value)" = "$since" ] &&
+    systemctl is-active --quiet "$UNIT" || exit 0
+
+# with Zenoh a new reader sometimes hears nothing from a healthy sensor: only believe it
+# after 3 runs in a row since this start
+if [ "$RMW_IMPLEMENTATION" = rmw_zenoh_cpp ]; then
+    echo "$since" >> "$QUIET"
+    [ "$(grep -cx "$since" "$QUIET")" -ge 3 ] || exit 0
+    rm -f "$QUIET"
+fi
 
 echo "realsense-watchdog: no frame on $TOPIC across two ${WAIT}s probes; restarting $UNIT"
 systemctl restart "$UNIT"

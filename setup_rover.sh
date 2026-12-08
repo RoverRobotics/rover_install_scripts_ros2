@@ -17,8 +17,17 @@ ROVER_REPO=https://github.com/RoverRobotics/roverrobotics_ros2.git
 IMU_REPO=https://github.com/ssharma0704/bno055.git
 IMU_BRANCH=fix-startup-race   # flynneva/bno055 + startup retry; upstream PR flynneva/bno055#85
 RPLIDAR_REPO=https://github.com/Slamtec/rplidar_ros.git
-REALSENSE_ROS_REPO=https://github.com/IntelRealSense/realsense-ros.git
-REALSENSE_ROS_BRANCH=ros2-master
+
+# Pinned RealSense versions: a moving branch (master, ros2-master) changes under a robot
+# between two installs. Raise both together: realsense-ros 4.X.Y needs librealsense 2.X.
+# The SDK is built from this tag on a Jetson (Intel's libuvc_installation.sh and the source it
+# downloads); x86 uses the packages from apt. realsense-ros is built from its tag only where
+# apt has no realsense2-camera (a Jetson).
+LIBREALSENSE_REPO=https://github.com/realsenseai/librealsense
+LIBREALSENSE_VERSION=v2.59.2     # commit e535e2445cfd00c31f67761ec13e0f99cb31c2dc
+REALSENSE_ROS_REPO=https://github.com/realsenseai/realsense-ros.git
+REALSENSE_ROS_VERSION=4.59.2     # commit 960306819f45006ca3f903aa046bed32c509679a
+
 WORKSPACE_NAME=rover_workspace
 WORKSPACE_DIR="$HOME/$WORKSPACE_NAME"
 ROVER_ROS2_DIR="$WORKSPACE_DIR/src/roverrobotics_ros2"
@@ -27,8 +36,8 @@ ROVER_ROS2_DIR="$WORKSPACE_DIR/src/roverrobotics_ros2"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASEDIR="$SCRIPT_DIR"
 
-# The installer's steps live in lib/, one file per topic. Sourcing only defines functions;
-# nothing runs until the code below calls them.
+# The installer's steps live in lib/, one file per topic. Sourcing only defines functions (and
+# lib/can.sh's CAN settings); nothing runs until the code below calls them.
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib/common.sh
 source "$BASEDIR/lib/common.sh"
@@ -51,20 +60,15 @@ source "$BASEDIR/lib/gps.sh"
 # shellcheck source=lib/realsense.sh
 source "$BASEDIR/lib/realsense.sh"
 
-CAN_IFACE=rovercan   # stable udev name; canN is not stable across boots
-# the CAN_* values are read by the files/ templates through render_template
-# shellcheck disable=SC2034
-CAN_VID=1d50         # gs_usb: CANable / candleLight / InnoMaker USB2CAN V3.3
-# shellcheck disable=SC2034
-CAN_PID=606f
-# shellcheck disable=SC2034
-CAN_BITRATE=500000
-# shellcheck disable=SC2034
-CAN_DBITRATE=2000000
+# The CAN settings (CAN_IFACE rovercan, adapter VID:PID, bitrates) are at the top of lib/can.sh,
+# shared with jetson/setup_jetson_can.sh.
 
 #########################################################################
 #                          HELPER FUNCTIONS                             #
 #########################################################################
+
+# unset in a 'docker build' step; the services and sudoers entries are written for this user
+export USER="${USER:-$(id -un)}"
 
 INSTALL_LOG="$HOME/rover_setup.log"
 APT_LOCK_CONF=/etc/apt/apt.conf.d/90rover-installer-lock-wait
@@ -271,6 +275,14 @@ ZENOH_ROUTER_WAIT=30
 # cp, not rm+mv, so the _jp6 sources survive a re-run. Backups live outside
 # the repo: CMakeLists does install(DIRECTORY config), which would copy them.
 JP6_BACKUP_DIR="$WORKSPACE_DIR/.rover_setup_backup"
+PAD_MAP_CHOICE="$JP6_BACKUP_DIR/jp6_choice"     # the pad map the user chose (flag or answer), kept for later runs
+RMW_SAVED="$JP6_BACKUP_DIR/rmw_choice"         # the middleware, kept for later runs
+BUILD_NEEDED="$JP6_BACKUP_DIR/build_needed"     # there until colcon build succeeds
+
+# A failed clone leaves no directory: report it, or the build "succeeds" without the package
+require_source() {
+    [ -d "$WORKSPACE_DIR/src/$1" ] || INSTALL_ERRORS="${INSTALL_ERRORS}  - $1 was not downloaded (details in $INSTALL_LOG)\n"
+}
 
 [ "$ASSUME_YES" != true ] && clear
 
@@ -303,11 +315,18 @@ fi
 # applies to every robot
 select_gamepad
 
-# defaults from the detected L4T release
+# defaults from the detected L4T release, or from the last choice
+pad_map_saved=$(cat "$PAD_MAP_CHOICE" 2>/dev/null)
+pad_map_chosen=false
 if [ -n "$ARG_JP6" ]; then
     use_jp6="$ARG_JP6"
+    pad_map_chosen=true
+elif [ -n "$pad_map_saved" ] && { [ "$ASSUME_YES" = true ] || [ "$IS_JP6" != true ]; }; then
+    use_jp6="$pad_map_saved"
 elif [ "$IS_JP6" = true ]; then
-    ask_yes_no "Detected JetPack 6 (L4T R${L4T_RELEASE}).\nUse the JetPack 6 gamepad button/axis mapping?\n\nSay yes unless your sticks and triggers come out swapped." yes use_jp6
+    pad_map_default=yes; [ "$pad_map_saved" = false ] && pad_map_default=no
+    [ "$ASSUME_YES" = true ] || pad_map_chosen=true
+    ask_yes_no "Detected JetPack 6 (L4T R${L4T_RELEASE}).\nUse the JetPack 6 gamepad button/axis mapping?\n\nSay yes unless your sticks and triggers come out swapped." $pad_map_default use_jp6
 else
     # Not a JetPack 6 machine, so the stock map is right. No prompt: --jp6 is
     # there if a particular kernel turns out to enumerate the pad differently.
@@ -352,7 +371,7 @@ fi
 
 is_can_robot=false
 case "$device_type" in
-    miti_65|miti|mini|max|mega) is_can_robot=true ;;
+    miti|mini|max|mega) is_can_robot=true ;;
 esac
 
 select_components
@@ -382,6 +401,9 @@ confirm_install
 start_sudo_keepalive
 start_apt_lock_wait
 INSTALL_START=$SECONDS
+end_with_newline ~/.bashrc
+end_with_newline /etc/environment
+mkdir -p "$JP6_BACKUP_DIR" && echo "$rmw_choice" > "$RMW_SAVED"
 est_total=$(( ${#packages[@]} * 30 + 120 ))
 [ "$install_jetpack" = true ]       && est_total=$((est_total + 1500))
 if [ "$install_realsense_opt" = true ]; then
@@ -394,6 +416,8 @@ echo ""
 
 # ROS Packages
 print_next_install "Checking/Installing dependent packages"
+# an unrelated broken apt source also fails this; the packages below show whether it matters
+run_with_progress "Updating the package lists" 30 sudo apt-get update
 install_ros_packages || INSTALL_ERRORS="${INSTALL_ERRORS}  - some apt packages did not install (details in $INSTALL_LOG)\n"
 echo ""
 
@@ -401,9 +425,11 @@ if [ "$rmw_choice" = cyclone ]; then
     print_next_install "Switching ROS 2 to Cyclone DDS"
     if setup_cyclone; then
         print_green "Cyclone DDS set in ~/.bashrc, /etc/environment and the services"
-        print_green "Network ports for ROS from other computers: $(network_interfaces | tr '\n' ' ')(optional; loopback carries the robot's own traffic)"
+        print_green "Network ports for ROS from other computers: $(network_interfaces | head -n 3 | tr '\n' ' ')(optional; loopback carries the robot's own traffic)"
     else
         rmw_choice=fastdds
+        setup_fastdds
+        INSTALL_ERRORS="${INSTALL_ERRORS}  - Cyclone DDS did not install; using Fast DDS\n"
         print_red "Could not install ros-$ROS_DISTRO-rmw-cyclonedds-cpp, so this computer stays on Fast DDS."
         if [ "$IS_TEGRA" = true ]; then
             # not a quiet fallback: this is the combination that killed the gamepad
@@ -422,11 +448,13 @@ elif [ "$rmw_choice" = zenoh ]; then
         print_yellow "these topics; and a Humble computer cannot exchange messages with Zenoh on Jazzy."
     else
         print_red "Could not install ros-$ROS_DISTRO-rmw-zenoh-cpp; falling back to Cyclone DDS"
+        INSTALL_ERRORS="${INSTALL_ERRORS}  - Zenoh did not install\n"
         rmw_choice=cyclone
         if setup_cyclone; then
             print_green "Cyclone DDS set in ~/.bashrc, /etc/environment and the services"
         else
             rmw_choice=fastdds
+            setup_fastdds
             print_red "Could not install Cyclone DDS either; this computer stays on Fast DDS"
         fi
     fi
@@ -441,7 +469,7 @@ if [ -n "$ros_domain_id" ]; then
     setup_domain_id
     print_green "ROS_DOMAIN_ID=$ros_domain_id set in ~/.bashrc, /etc/environment and the services"
     echo ""
-elif grep -q '^export ROS_DOMAIN_ID=' ~/.bashrc 2>/dev/null; then
+elif [ "$ASSUME_YES" != true ] && grep -q '^export ROS_DOMAIN_ID=' ~/.bashrc 2>/dev/null; then
     # an empty answer means the ROS default, so a value left by an earlier run goes
     sed -i '/^export ROS_DOMAIN_ID=/d' ~/.bashrc
     sudo sed -i '/^ROS_DOMAIN_ID=/d' /etc/environment
@@ -452,6 +480,7 @@ fi
 
 # services that already exist get the same middleware and domain as the shells
 refresh_unit_ros_env
+keep_shared_memory
 
 if [ "$install_gps" = true ]; then
     print_next_install "Installing the u-blox GPS driver"
@@ -459,6 +488,7 @@ if [ "$install_gps" = true ]; then
         print_green "Installed ros-$ROS_DISTRO-ublox-gps (version held; apt upgrade will not change it)"
     else
         print_red "Could not install ros-$ROS_DISTRO-ublox-gps; skipping the GPS service"
+        INSTALL_ERRORS="${INSTALL_ERRORS}  - the GPS driver did not install\n"
         install_gps=false
     fi
     echo ""
@@ -473,17 +503,22 @@ if [ "$install_repo" = true ]; then
     echo ""
     print_italic "Cloning Rover Robotics ROS2 packages into $WORKSPACE_DIR/src"
     echo ""
+    driver_configs_unpatch
     clone_or_update "$ROVER_REPO" "$ROS_DISTRO" "$ROVER_ROS2_DIR"
+    require_source roverrobotics_ros2
     echo ""
 fi
 
 driver_rebuild=false
+[ -e "$BUILD_NEEDED" ] && driver_rebuild=true
 if [ -d "$ROVER_ROS2_DIR" ]; then
     tree_before=$(driver_tree_sum)
     print_italic "Configuring the driver for this rover"
 
     if [ "$install_can" = true ]; then
         patch_device_port
+    elif [ ${#unpatched_configs[@]} -gt 0 ]; then
+        patch_device_port "${unpatched_configs[@]}"
     fi
 
     if [ "$device_type" = "max" ]; then
@@ -492,6 +527,9 @@ if [ -d "$ROVER_ROS2_DIR" ]; then
 
     patch_teleop_gamepad
 
+    if [ "$pad_map_chosen" = true ]; then
+        mkdir -p "$JP6_BACKUP_DIR" && echo "$use_jp6" > "$PAD_MAP_CHOICE"
+    fi
     if [ "$use_jp6" = true ]; then
         apply_jp6_configs
     else
@@ -512,6 +550,7 @@ if [ "$install_imu" = true ]; then
     [ -d "$WORKSPACE_DIR/src/bno055/.git" ] && \
         git -C "$WORKSPACE_DIR/src/bno055" remote set-url origin "$IMU_REPO"
     clone_or_update "$IMU_REPO" "$IMU_BRANCH" "$WORKSPACE_DIR/src/bno055"
+    require_source bno055
 fi
 
 if [ "$install_s2" = true ]; then
@@ -520,6 +559,7 @@ if [ "$install_s2" = true ]; then
     mkdir -p "$WORKSPACE_DIR/src"
     print_italic "Cloning RPLIDAR_S2 packages into $WORKSPACE_DIR/src"
     clone_or_update "$RPLIDAR_REPO" "ros2" "$WORKSPACE_DIR/src/rplidar_ros"
+    require_source rplidar_ros
 fi
 
 if [ "$install_jetpack" = true ]; then
@@ -554,19 +594,24 @@ if [ "$install_repo" = true ] || [ "$install_imu" = true ] || [ "$install_s2" = 
     build_est=300
     [ -d "$WORKSPACE_DIR/src/realsense-ros" ] && build_est=1200
     run_rosdep
+    mkdir -p "$JP6_BACKUP_DIR" && touch "$BUILD_NEEDED"
     run_with_progress "Building the workspace with colcon" "$build_est" colcon build
     if [ $? -ne 0 ]; then
         INSTALL_ERRORS="${INSTALL_ERRORS}  - the workspace did not build (colcon build; details in $INSTALL_LOG)\n"
         print_red "Failed to build workspace packages"
     else
         print_green "Successfully built packages."
-        grep -qF "source $WORKSPACE_DIR/install/setup.bash" ~/.bashrc ||
-        echo "source $WORKSPACE_DIR/install/setup.bash" >> ~/.bashrc
-
+        rm -f "$BUILD_NEEDED"
         # shellcheck source=/dev/null
         source "$WORKSPACE_DIR/install/setup.bash" > /dev/null
     fi
     echo ""
+fi
+
+# also when nothing was built: tools/uninstall.sh removes this line and keeps the workspace
+if [ -f "$WORKSPACE_DIR/install/setup.bash" ]; then
+    grep -qsF "source $WORKSPACE_DIR/install/setup.bash" ~/.bashrc ||
+        echo "source $WORKSPACE_DIR/install/setup.bash" >> ~/.bashrc
 fi
 
 if [ "$install_can" = true ]; then
@@ -665,6 +710,34 @@ if [ "$install_service" = true ]; then
     echo ""
 fi
 
+# a boot service from an earlier run must start the robot chosen now; a launch file of the user's own stays
+# (mini_2wd and miti_65: robots of older installer versions)
+if [ "$install_service" != true ] && [ -f /usr/sbin/roverrobotics ] &&
+   ! grep -q "roverrobotics_driver ${device_type}_teleop.launch.py" /usr/sbin/roverrobotics; then
+    sudo sed -i -E "s/(roverrobotics_driver )(mini_2wd|mini|miti_65|miti|zero|pro|max|mega)_teleop\.launch\.py/\1${device_type}_teleop.launch.py/" /usr/sbin/roverrobotics
+    if grep -q "roverrobotics_driver ${device_type}_teleop.launch.py" /usr/sbin/roverrobotics; then
+        sudo sed -i -E "s/^Description=Rover Robotics .* driver\$/Description=Rover Robotics $device_type driver/" /etc/systemd/system/roverrobotics.service 2>/dev/null
+        sudo systemctl daemon-reload
+        print_green "The driver service now starts the $device_type"
+    else
+        print_yellow "/usr/sbin/roverrobotics was edited by hand; check that it starts the $device_type"
+    fi
+    echo ""
+fi
+
+# watchdogs from an earlier version are replaced even when their option is not given again
+for watchdog in realsense imu gps; do
+    [ -f "/usr/sbin/$watchdog-watchdog" ] || continue
+    content=$(render_template "usr/sbin/$watchdog-watchdog") && echo "$content" | sudo tee "/usr/sbin/$watchdog-watchdog" >/dev/null
+done
+
+# IMU added to a robot whose driver already starts at boot
+if [ "$install_service" != true ] && [ "$install_imu" = true ] && [ -f /etc/systemd/system/roverrobotics.service ]; then
+    create_imu_service > /dev/null 2>&1
+    print_green "IMU service and watchdog installed"
+    echo ""
+fi
+
 if [ "$install_rs_service" = true ]; then
     print_next_install "Installing rover-realsense.service"
     create_realsense_service > /dev/null 2>&1
@@ -742,6 +815,7 @@ if [ "$install_udev" = true ]; then
     done
     if [ "$udev_copy_ok" != true ]; then
         print_red "Failed to copy Udev rules into /etc/udev/rules.d/"
+        INSTALL_ERRORS="${INSTALL_ERRORS}  - the udev rules were not installed\n"
     else
         print_green "Successfully copied udev rules"
 
@@ -767,52 +841,30 @@ if [ "$install_udev" = true ]; then
     echo ""
 fi
 
-# Restarts the services if they exist
-if [ -f /etc/systemd/system/roverrobotics.service ] || [ -f /etc/systemd/system/can.service ] \
-   || [ -f /etc/systemd/system/rover-realsense.service ] || [ -f /etc/systemd/system/rover-ublox.service ] \
-   || [ -f /etc/systemd/system/rover-bno055.service ]; then
+# Restart the services that are in use, so they take the new files and settings. One that was
+# switched off stays off, and nothing starts next to the Docker robot: both would drive the motors.
+services=()
+for unit in can.service roverrobotics.service rover-bno055.service rover-realsense.service rover-ublox.service; do
+    [ -f "/etc/systemd/system/$unit" ] || continue
+    if systemctl is-enabled --quiet "$unit" 2>/dev/null || systemctl is-active --quiet "$unit" 2>/dev/null; then
+        services+=("$unit")
+    fi
+done
+if [ ${#services[@]} -gt 0 ] && docker_robot_running; then
+    print_yellow "The robot is running in Docker, so these services were not restarted: ${services[*]}"
+    print_yellow "Use one of the two. To keep Docker:  sudo systemctl disable --now ${services[*]}"
+    echo ""
+elif [ ${#services[@]} -gt 0 ]; then
     print_next_install "Restarting services for convenience"
     echo ""
-    if [ -f /etc/systemd/system/can.service ]; then
-        sudo systemctl restart can.service
-        if [ $? -ne 0 ]; then
-            print_red "Failed to restart can.service"
+    for unit in "${services[@]}"; do
+        # a skipped start (a sensor switched off in accessories.yaml) is not a failure
+        if sudo systemctl restart "$unit"; then
+            print_green "Restarted $unit"
         else
-            print_green "Restarted can.service"
+            print_red "Failed to restart $unit (systemctl status $unit)"
         fi
-    fi
-    if [ -f /etc/systemd/system/roverrobotics.service ]; then
-        sudo systemctl restart roverrobotics.service
-        if [ $? -ne 0 ]; then
-            print_red "Failed to restart roverrobotics.service"
-        else
-            print_green "Restarted roverrobotics.service"
-        fi
-    fi
-    # the IMU runs in its own service; restart it too so it picks up a new middleware or domain
-    if [ -f /etc/systemd/system/rover-bno055.service ]; then
-        if sudo systemctl restart rover-bno055.service; then
-            print_green "Restarted rover-bno055.service"
-        else
-            print_red "Failed to restart rover-bno055.service"
-        fi
-    fi
-    if [ -f /etc/systemd/system/rover-realsense.service ]; then
-        sudo systemctl restart rover-realsense.service
-        if [ $? -ne 0 ]; then
-            print_red "Failed to restart rover-realsense.service"
-        else
-            print_green "Restarted rover-realsense.service"
-        fi
-    fi
-    if [ -f /etc/systemd/system/rover-ublox.service ]; then
-        # a skipped start (GPS switched off) is not a failure
-        if sudo systemctl restart rover-ublox.service; then
-            print_green "Restarted rover-ublox.service"
-        else
-            print_red "Failed to restart rover-ublox.service (systemctl status rover-ublox)"
-        fi
-    fi
+    done
     echo ""
 fi
 
