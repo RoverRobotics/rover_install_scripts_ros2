@@ -46,6 +46,7 @@ driver_configs_unpatch() {
         unpatched_configs+=("${f##*/}")
         sed -i "/device_port:/ s|\"$CAN_IFACE\"|\"can0\"|g" "$f"
     done
+    multiscan_unpatch                     # the 3D lidar keys in accessories.yaml (lib/lidar3d.sh)
     local errors="$INSTALL_ERRORS"       # an edited map is judged later, against the map wanted now
     restore_stock_configs >/dev/null
     INSTALL_ERRORS="$errors"

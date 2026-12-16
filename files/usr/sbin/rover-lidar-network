@@ -1,0 +1,92 @@
+#!/bin/bash
+# The SICK 3D lidar's network, at every boot (rover-lidar-network.service, before the driver).
+#
+# The lidar has a fixed address (LIDAR_IP, 192.168.0.1 from the factory) and sends its points over UDP
+# to LIDAR_PC_IP, so the port it is plugged into (LIDAR_PORT) needs that address. This sets it on that
+# one port and nothing else:
+#   - no gateway and no DNS on it: the internet, and the laptops that look at the robot's topics,
+#     stay on WiFi (or on the other Ethernet port)
+#   - no IPv6 on it, and a high route metric, so nothing else picks this port by mistake
+#   - with NetworkManager: a saved connection ("rover-lidar") that also comes back by itself when the
+#     cable is plugged in again; without it, the address is set directly with ip
+# It warns when another port is on the same network (WiFi at home is often 192.168.0.x).
+# Settings: /etc/default/rover-lidar-network (written by setup_rover.sh).
+# Exit 0 when the lidar is not plugged in or not powered: the address comes when the cable does.
+
+CONF=/etc/default/rover-lidar-network
+PROFILE=rover-lidar
+PREFIX=24
+METRIC=900          # Ethernet is 100 and WiFi 600 in NetworkManager: the lidar port is always last
+CABLE_WAIT=15       # seconds to wait for the link at boot
+LIDAR_WAIT=10       # seconds to wait for the lidar to answer (it takes about 30 s to start)
+
+# shellcheck source=/dev/null
+[ -f "$CONF" ] && . "$CONF"
+
+log() { echo "rover-lidar-network: $*"; }
+
+if [ -z "$LIDAR_PORT" ] || [ -z "$LIDAR_IP" ] || [ -z "$LIDAR_PC_IP" ]; then
+    log "LIDAR_PORT, LIDAR_IP and LIDAR_PC_IP must be set in $CONF (re-run setup_rover.sh)"
+    exit 1
+fi
+if [ ! -e "/sys/class/net/$LIDAR_PORT" ]; then
+    log "network port $LIDAR_PORT not found (renamed, or a USB adapter that is unplugged?)"
+    log "ports here: $(cd /sys/class/net && echo *)"
+    exit 1
+fi
+
+net="${LIDAR_IP%.*}"
+clash=$(ip -4 -o addr show 2>/dev/null | awk -v p="$LIDAR_PORT" -v net="$net" \
+    '$2 != p && $2 != "lo" { split($4, a, "/"); split(a[1], o, "."); if (o[1] "." o[2] "." o[3] == net) print $2 " (" a[1] ")" }')
+[ -z "$clash" ] || log "WARNING: $(echo "$clash" | tr '\n' ' ')is also on $net.x: the two networks clash. Change the lidar's address."
+
+has_cable() { [ "$(cat "/sys/class/net/$LIDAR_PORT/carrier" 2>/dev/null)" = 1 ]; }
+
+nm_manages_port() {
+    command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager 2>/dev/null &&
+        nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -q "^$LIDAR_PORT:" &&
+        ! nmcli -t -f DEVICE,STATE device 2>/dev/null | grep -q "^$LIDAR_PORT:unmanaged"
+}
+
+if nm_manages_port; then
+    # autoconnect-priority 100: above the port's own "Wired connection" (DHCP), so this one is chosen for it
+    settings=(connection.interface-name "$LIDAR_PORT"
+              ipv4.method manual ipv4.addresses "$LIDAR_PC_IP/$PREFIX" ipv4.gateway ""
+              ipv4.never-default yes ipv4.ignore-auto-dns yes ipv4.ignore-auto-routes yes ipv4.dns ""
+              ipv4.route-metric "$METRIC" ipv4.may-fail yes ipv6.method disabled
+              connection.autoconnect yes connection.autoconnect-retries 0 connection.autoconnect-priority 100)
+    if nmcli -t -f NAME connection show 2>/dev/null | grep -qx "$PROFILE"; then
+        nmcli connection modify "$PROFILE" "${settings[@]}" || { log "could not update the connection $PROFILE"; exit 1; }
+    else
+        nmcli connection add type ethernet con-name "$PROFILE" "${settings[@]}" >/dev/null ||
+            { log "could not create the connection $PROFILE"; exit 1; }
+        log "created the NetworkManager connection $PROFILE"
+    fi
+    for _ in $(seq "$CABLE_WAIT"); do has_cable && break; sleep 1; done
+    if ! has_cable; then
+        log "no link on $LIDAR_PORT (lidar unplugged or off); $PROFILE connects by itself when it comes up"
+        exit 0
+    fi
+    if ! nmcli -w 20 connection up "$PROFILE" >/dev/null 2>&1; then
+        log "could not bring up $PROFILE on $LIDAR_PORT (nmcli connection up $PROFILE)"
+        exit 1
+    fi
+else
+    # no NetworkManager on this port (netplan with systemd-networkd, or a minimal image)
+    ip link set "$LIDAR_PORT" up
+    ip -4 addr flush dev "$LIDAR_PORT" scope global
+    ip addr add "$LIDAR_PC_IP/$PREFIX" dev "$LIDAR_PORT" metric "$METRIC" 2>/dev/null ||
+        ip addr add "$LIDAR_PC_IP/$PREFIX" dev "$LIDAR_PORT" || { log "could not set $LIDAR_PC_IP on $LIDAR_PORT"; exit 1; }
+    for _ in $(seq "$CABLE_WAIT"); do has_cable && break; sleep 1; done
+fi
+log "$LIDAR_PC_IP/$PREFIX on $LIDAR_PORT (no gateway, no DNS: WiFi keeps the internet route)"
+
+deadline=$((SECONDS + LIDAR_WAIT))
+while [ "$SECONDS" -lt "$deadline" ]; do
+    if ping -c 1 -W 1 -I "$LIDAR_PORT" "$LIDAR_IP" >/dev/null 2>&1; then
+        log "lidar $LIDAR_IP answers"
+        exit 0
+    fi
+done
+log "lidar $LIDAR_IP does not answer yet (power, cable; it takes about 30 s to start)"
+exit 0

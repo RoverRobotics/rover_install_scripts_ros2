@@ -35,11 +35,15 @@ add_ros_env() {
 # The robot's real network ports: WiFi and Ethernet with a device behind them, not
 # bridges, Docker, CAN or the Jetson's USB gadget ports (usb0/usb1). Those with an address come first,
 # then WiFi, which may just not be connected yet. Use only the first 3: with loopback and 4 others,
-# Cyclone DDS cannot start any ROS node.
+# Cyclone DDS cannot start any ROS node. The 3D lidar's port is left out: the lidar speaks no ROS,
+# and with that port in the list laptops on WiFi stopped seeing the robot's topics (tested on an
+# RVC rover with a multiScan).
 network_interfaces() {
-    local d n drv wifi=() without=()
+    local d n drv wifi=() without=() lidar_port
+    lidar_port="${lidar3d_port:-$(lidar3d_saved LIDAR_PORT)}"
     for d in /sys/class/net/*; do
         n=$(basename "$d")
+        [ -n "$lidar_port" ] && [ "$n" = "$lidar_port" ] && continue
         [ "$(cat "$d/type" 2>/dev/null)" = 1 ] || continue
         [ -e "$d/device" ] || continue
         drv=$(basename "$(readlink "$d/device/driver" 2>/dev/null)" 2>/dev/null)
@@ -191,16 +195,22 @@ setup_fastdds() {
 # /etc/cyclonedds/rover.xml had to be written to achieve. Two things are not left to
 # them: the stock router listens on IPv6 ANY and dies on a box with IPv6 off, and
 # "localhost" would make discovery depend on /etc/hosts resolving at boot.
+# With the 3D lidar (ZENOH_ROUTER_LISTEN, set in setup_rover.sh) the router also listens on the
+# robot's networks, so a laptop on WiFi can link to it; 0.0.0.0 rather than [::] for the IPv6 reason above.
 write_zenoh_config() {
+    local before
     sudo mkdir -p "$ZENOH_DIR"
+    before=$(cat "$ZENOH_ROUTER_JSON" 2>/dev/null)
     {
         echo '{'
         echo '  mode: "router",'
-        echo '  listen: { endpoints: ["tcp/127.0.0.1:7447"] },'
+        echo "  listen: { endpoints: [\"${ZENOH_ROUTER_LISTEN:-tcp/127.0.0.1:7447}\"] },"
         echo '  connect: { endpoints: [] },'
         echo '  scouting: { multicast: { enabled: false }, gossip: { enabled: true } },'
         echo '}'
     } | sudo tee "$ZENOH_ROUTER_JSON" >/dev/null
+    zenoh_router_changed=false
+    [ -n "$before" ] && [ "$before" != "$(cat "$ZENOH_ROUTER_JSON")" ] && zenoh_router_changed=true
     {
         echo '{'
         echo '  mode: "peer",'
@@ -220,6 +230,10 @@ create_zenohd_service() {
     render_template etc/systemd/system/rover-zenohd.service | sudo tee /etc/systemd/system/rover-zenohd.service >/dev/null
     sudo systemctl daemon-reload
     sudo systemctl enable --now rover-zenohd.service >/dev/null 2>&1
+    # a running router keeps its old settings until it restarts
+    if [ "$zenoh_router_changed" = true ] && systemctl is-active --quiet rover-zenohd.service 2>/dev/null; then
+        sudo systemctl restart rover-zenohd.service
+    fi
 }
 
 setup_zenoh() {

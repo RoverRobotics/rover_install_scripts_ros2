@@ -27,7 +27,7 @@ Every file and service `setup_rover.sh` puts on the system, and where each one c
 | `/var/log/rover-imu-events.log` | One line per IMU escalation and recovery, kept so the record outlives a power cycle | `imu-watchdog` |
 | `/etc/environment`, `~/.bashrc` | `RMW_IMPLEMENTATION`, `CYCLONEDDS_URI` | `setup_rover.sh` (Cyclone DDS) |
 | `/etc/environment`, `~/.bashrc` | `RMW_IMPLEMENTATION`, `ZENOH_SESSION_CONFIG_URI`, `ZENOH_ROUTER_CONFIG_URI` | `setup_rover.sh` (Zenoh) |
-| `/etc/zenoh/rover_router.json5`, `/etc/zenoh/rover_session.json5` | Router and node settings, loopback only | `setup_rover.sh` (Zenoh) |
+| `/etc/zenoh/rover_router.json5`, `/etc/zenoh/rover_session.json5` | Router and node settings, loopback only (with the 3D lidar the router also listens on the robot's networks, port 7447) | `setup_rover.sh` (Zenoh) |
 | `/etc/systemd/system/rover-zenohd.service`, `/usr/sbin/rover-zenohd` | The Zenoh router every ROS node discovers through | `setup_rover.sh` (Zenoh) |
 | `/etc/cyclonedds/rover.xml` | Loopback for the robot's own traffic, network ports optional | `setup_rover.sh` (Cyclone DDS) |
 | `/etc/sysctl.d/60-rover-ros.conf` | Larger limit for socket receive buffers, so camera images arrive | `setup_rover.sh` (Cyclone DDS) |
@@ -39,6 +39,10 @@ Every file and service `setup_rover.sh` puts on the system, and where each one c
 | `/usr/local/sbin/reset_ublox_usb.sh`, `/etc/sudoers.d/rover-ublox` | Power-cycles the receiver over USB before each start | `setup_rover.sh` (GPS) |
 | `/usr/sbin/gps-watchdog` + `.service` + `.timer`, `/usr/local/sbin/gps-probe` | Restarts the GPS if `/fix` stops | `setup_rover.sh` (GPS) |
 | `/etc/udev/rules.d/56-rover-ublox.rules` | Starts the GPS when the receiver is plugged in | `setup_rover.sh` (GPS) |
+| `~/rover_workspace/src/sick_scan_xd` | SICK's 3D lidar driver, built from source | `setup_rover.sh` (3D lidar) |
+| `/etc/default/rover-lidar-network` | The lidar's port, its address and this computer's address on the lidar network | `setup_rover.sh` (3D lidar) |
+| `/usr/sbin/rover-lidar-network`, `/etc/systemd/system/rover-lidar-network.service` | Gives the lidar's port its address at every boot, before the driver; no gateway or DNS on it | `setup_rover.sh` (3D lidar) |
+| NetworkManager connection `rover-lidar` | The lidar port's saved settings, so it comes back when the cable is plugged in again | `rover-lidar-network` |
 | `/usr/sbin/roverrobotics` | Sources ROS and the workspace, launches the driver | `setup_rover.sh` |
 | `/etc/systemd/system/roverrobotics.service` | Starts the driver at boot | `setup_rover.sh` |
 

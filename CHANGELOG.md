@@ -4,6 +4,23 @@ Notable changes to the Rover Robotics ROS 2 install scripts. Dates are when the 
 `main`. Versions follow [Semantic Versioning](https://semver.org): a new major version means a
 command or option you use may have changed.
 
+## [Unreleased]
+
+### Added
+- SICK multiScan 3D lidar (`--with-3d-lidar`, or the new checklist item): SICK's
+  `sick_scan_xd` built from source (branch `develop`, Humble and Jazzy) and
+  `rover-lidar-network.service`, which gives the lidar's Ethernet port its address at every
+  boot, before the driver, with no gateway or DNS so WiFi keeps the internet route. The port
+  is found or asked (never the one with the default route); `--lidar-port`, `--lidar-ip`
+  and `--lidar-pc-ip` set it without questions. It warns when another port is on the
+  lidar's network. On Jazzy the lidar is switched on in `accessories.yaml`.
+- With the 3D lidar, Zenoh is suggested on Jazzy (Cyclone DDS on Humble), and the Zenoh
+  router also listens on the robot's networks so a laptop on WiFi sees the topics.
+
+### Changed
+- The Cyclone DDS interface list leaves out the 3D lidar's port.
+- A Zenoh router whose settings changed is restarted, so it uses them.
+
 ## [1.0.2] - 2026-12-08
 
 ### Fixed

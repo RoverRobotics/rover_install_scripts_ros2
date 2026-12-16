@@ -83,7 +83,7 @@ reasons to be careful with it rather than cautions for their own sake.
 **What it costs, and these are the reasons it is not the default:**
 
 - **Another computer cannot see the robot's topics.** The router listens on
-  loopback only. Opening it to the network means `0.0.0.0:7447` with no
+  loopback only (except with the 3D lidar, see below). Opening it to the network means `0.0.0.0:7447` with no
   authentication, which is a control port anyone on the same network can reach.
   The Cyclone option gets laptop visibility without that.
 - **A Humble computer and a Jazzy computer cannot talk over Zenoh.** They discover
@@ -94,10 +94,75 @@ reasons to be careful with it rather than cautions for their own sake.
 - Upstream publishes Humble binaries but states it does not test them, which is
   why this installer offers Zenoh on Jazzy only.
 
+**With the 3D lidar** the router listens on `tcp/0.0.0.0:7447` instead, as on the
+RVC robots, so a laptop on WiFi links its own router to the robot and sees every
+topic, the lidar's points too. The robot's own programs still connect over
+`127.0.0.1`, so driving does not depend on WiFi. This opens the control port
+described above to the robot's networks; keep the robot on a network you trust.
+From the laptop (Jazzy, same `ROS_DOMAIN_ID`):
+
+```bash
+export RMW_IMPLEMENTATION=rmw_zenoh_cpp
+ZENOH_CONFIG_OVERRIDE='connect/endpoints=["tcp/<robot-ip>:7447"]' ros2 run rmw_zenoh_cpp rmw_zenohd
+```
+
 Before putting Zenoh on a robot that reports to a cloud service, check that the
 cloud agent can speak it too: the agent is a separate program with its own ROS
 runtime, and if it only has Fast DDS then every check on the robot passes while
 the cloud sees nothing.
+
+## SICK multiScan 3D lidar
+
+For a **SICK multiScan136** on Ethernet. The lidar has a fixed address
+(`192.168.0.1` from the factory) and sends its points to this computer over UDP,
+so the port it is plugged into needs an address on the same network. The installer:
+
+- clones SICK's driver `sick_scan_xd` (branch `develop`) into the workspace and builds
+  it with `-DROS_VERSION=2`, as on the RVC robots. Humble and Jazzy. The first build
+  takes about 15 minutes on a Jetson.
+- picks the lidar's port: the only free wired port, or the only one with a cable in,
+  else it asks. A port that carries the internet route (the default route) is never
+  offered. `--lidar-port` sets it.
+- first shows what it sets up, the network service included, then asks only the last
+  number of this computer's address (`192.168.0.___`, default 101). The first three numbers
+  are the lidar's network, shared by both. `--lidar-pc-ip` and `--lidar-ip` set full
+  addresses without questions.
+- writes them to `/etc/default/rover-lidar-network` and installs
+  `rover-lidar-network.service`, which runs `/usr/sbin/rover-lidar-network` at every
+  boot, before the driver. The driver checks at start that this address exists.
+- on Jazzy, sets `active: true`, `hostname` and `udp_receiver_ip` under `multiscan` in
+  `accessories.yaml`, so the lidar starts with the driver (`/sick/points`, frame
+  `sick_link`, about 20 Hz). The Humble driver has no `multiscan` entry: start it on
+  its own with
+  `ros2 launch sick_scan_xd sick_multiscan.launch.py hostname:=192.168.0.1 udp_receiver_ip:=192.168.0.101`.
+- suggests Zenoh on Jazzy (Cyclone DDS on Humble). With Cyclone the lidar's port is left
+  out of the interface list: the lidar speaks no ROS, and with its port in the list,
+  laptops on WiFi stopped seeing the robot's topics on an RVC rover.
+
+**How the service keeps WiFi working.** It only touches the lidar's port:
+
+- static address, **no gateway and no DNS** on it, so the internet route and name
+  lookups stay on WiFi (or the other Ethernet port)
+- IPv6 off on it, and route metric 900 (NetworkManager uses 100 for Ethernet and 600
+  for WiFi), so nothing else picks that port
+- with NetworkManager it saves the connection `rover-lidar`, which also comes back by
+  itself when the cable is plugged in again. Without NetworkManager it sets the
+  address with `ip`.
+- it warns when another port is already on the lidar's network (home WiFi is often
+  `192.168.0.x`). The two would clash: change the lidar's address in SICK's web page
+  or SOPAS, then re-run with `--lidar-ip` and `--lidar-pc-ip`.
+
+Check it:
+
+```bash
+systemctl status rover-lidar-network    # the address, and whether the lidar answers
+ip route                                # default route still on WiFi
+sudo ping -c 3 192.168.0.1             # some Jetson images allow ping only with sudo
+ros2 topic hz /sick/points              # Jazzy, once the driver runs
+```
+
+A lidar that is off or unplugged at boot is not an error: the service says so, and
+the address comes when the link does.
 
 ## GPS (Jazzy only)
 
