@@ -32,7 +32,7 @@ Usage: ./tools/uninstall.sh [options]
 
 With no options it removes everything setup_rover.sh set up on the system:
 services and watchdogs, helper scripts, sudoers entries, udev rules, the
-CAN module config, the Cyclone DDS and ROS_DOMAIN_ID settings, the GPS
+3D lidar network connection, the CAN module config, the Cyclone DDS and ROS_DOMAIN_ID settings, the GPS
 service and its driver version hold, the install log and the workspace
 line in ~/.bashrc. Your workspace, ROS 2 and NVIDIA software
 are kept.
@@ -147,7 +147,7 @@ echo ""
 print_bold "Services"
 units=(roverrobotics.service rover-realsense.service realsense-watchdog.timer realsense-watchdog.service
        rover-ublox.service gps-watchdog.timer gps-watchdog.service lo-multicast.service
-       rover-zenohd.service
+       rover-zenohd.service rover-lidar-network.service
        rover-bno055.service imu-watchdog.timer imu-watchdog.service
        can-watchdog.timer can-watchdog.service can.service)
 for u in "${units[@]}"; do
@@ -160,6 +160,17 @@ done
 sudo systemctl daemon-reload
 sudo systemctl reset-failed 2>/dev/null
 
+# the 3D lidar's saved network connection (rover-lidar-network): its port loses the lidar address
+lidar_profile=$(sed -n 's/^PROFILE=//p' /etc/default/rover-lidar-network 2>/dev/null)
+lidar_profile=${lidar_profile:-rover-lidar}
+if command -v nmcli >/dev/null 2>&1 && nmcli -t -f NAME connection show 2>/dev/null | grep -qx "$lidar_profile"; then
+    if sudo nmcli connection delete "$lidar_profile" >/dev/null 2>&1; then
+        print_green "Removed the 3D lidar network connection $lidar_profile"
+    else
+        print_red "Unable to remove the network connection $lidar_profile (nmcli connection delete $lidar_profile)"
+    fi
+fi
+
 # --- helper scripts, sudoers, module and apt config -------------------------
 print_bold "Helper scripts and system config"
 remove_files /usr/sbin/roverrobotics /usr/sbin/enablecan /usr/sbin/can-watchdog /usr/sbin/can-selftest \
@@ -171,6 +182,7 @@ remove_files /usr/sbin/roverrobotics /usr/sbin/enablecan /usr/sbin/can-watchdog 
              /usr/local/sbin/reset_ublox_usb.sh /etc/cyclonedds/rover.xml \
              /etc/sysctl.d/60-rover-ros.conf "$WORKSPACE_DIR/.rover_setup_backup/rmw_choice" \
              /usr/sbin/rover-zenohd /etc/zenoh/rover_router.json5 /etc/zenoh/rover_session.json5 \
+             /usr/sbin/rover-lidar-network /etc/default/rover-lidar-network \
              /etc/sudoers.d/rover-realsense /etc/sudoers.d/rover-bno055 /etc/sudoers.d/rover-ublox \
              /etc/modules-load.d/gs_usb.conf /etc/apt/apt.conf.d/90rover-installer-lock-wait \
              "$HOME/rover_setup.log"

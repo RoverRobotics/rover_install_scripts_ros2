@@ -244,7 +244,7 @@ the computer is the one the Ubuntu version calls for, it is used without asking.
 `./setup_rover.sh --help` lists the options for an install without questions (`-y`).
 
 More detail on each choice (gamepad mapping, `ROS_DOMAIN_ID`, Cyclone DDS and Zenoh, GPS,
-RealSense) is in [docs/install_options.md](docs/install_options.md); the CAN setup is in
+RealSense, the 3D lidar) is in [docs/install_options.md](docs/install_options.md); the CAN setup is in
 [docs/can.md](docs/can.md).
 
 ### Robot model
@@ -290,6 +290,7 @@ and watchdogs, and nothing it does not.
 | **Intel RealSense** | off | the librealsense SDK and ROS wrapper; see [Intel RealSense](docs/install_options.md#intel-realsense-optional) |
 | **Start the camera at boot** | off | `rover-realsense.service` with a boot delay and a USB reset, and `realsense-watchdog`, which restarts the camera if frames stop. Selects RealSense too |
 | **RPLIDAR S2** | off | the lidar driver |
+| **SICK multiScan 3D lidar** | off | SICK's driver `sick_scan_xd` (built from source) and `rover-lidar-network.service`, which gives the lidar's Ethernet port its own address at every boot, with no gateway, so WiFi keeps the internet route. Shows what it sets up, then asks which port (only when it cannot tell) and the last number of this computer's address on the lidar network (`192.168.0.___`). On Jazzy it switches the lidar on in `accessories.yaml` and suggests Zenoh. See [3D lidar](docs/install_options.md#sick-multiscan-3d-lidar) |
 | **u-blox GPS** (Jazzy only) | off | the u-blox GPS driver and `rover-ublox.service`, with a data watchdog. The GPS stays off until you switch it on; see [GPS](docs/install_options.md#gps-jazzy-only) |
 | **Udev rules** | on | stable `/dev` names for the ESCs, IMU, lidar and GPS |
 | **ROS 2 middleware** | Cyclone DDS on a Jetson, Fast DDS elsewhere | `cyclone`, `fastdds` or `zenoh`. Cyclone is set up so the robot keeps working when it loses the network; see [Cyclone DDS](docs/install_options.md#cyclone-dds-and-losing-the-network). It is the default on a Jetson, where Fast DDS has been seen to stop delivering messages shortly after start. Zenoh is **experimental** and offered on Jazzy only; see [Zenoh](docs/install_options.md#zenoh-experimental) |
@@ -429,7 +430,7 @@ restored when it finishes, including if you interrupt it.
 
 | Document | What is in it |
 |---|---|
-| [Install options](docs/install_options.md) | Gamepad mapping, `ROS_DOMAIN_ID`, Cyclone DDS and losing the network, Zenoh, GPS, RealSense |
+| [Install options](docs/install_options.md) | Gamepad mapping, `ROS_DOMAIN_ID`, Cyclone DDS and losing the network, Zenoh, GPS, RealSense, the SICK 3D lidar |
 | [CAN](docs/can.md) | How the USB-CAN adapter is set up, its stable `rovercan` name, adapters that need a replug |
 | [What gets installed](docs/what_gets_installed.md) | Every file and service the installer adds, and where it comes from |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and fixes, known limitations |

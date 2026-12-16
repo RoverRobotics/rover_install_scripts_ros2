@@ -1,0 +1,16 @@
+[Unit]
+Description=Network for the SICK 3D lidar on its own Ethernet port (WiFi and the internet route untouched)
+# nmcli needs NetworkManager running; without it the script sets the address with ip
+After=NetworkManager.service systemd-networkd.service
+# the lidar driver checks at start that its UDP receiver address exists on this computer
+Before=roverrobotics.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/rover-lidar-network
+# waits up to 15 s for the link, 20 s for NetworkManager and 10 s for the lidar
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

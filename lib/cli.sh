@@ -27,6 +27,17 @@ Options:
       --with-imu       BNO055 IMU driver; with --with-service also flushes the
                        IMU serial port before each driver start
       --with-lidar     RPLIDAR S2 driver
+      --with-3d-lidar  SICK multiScan 3D lidar: sick_scan_xd built from source
+                       (branch develop), and rover-lidar-network.service, which
+                       gives the lidar's Ethernet port its address at every boot.
+                       No gateway or DNS on that port: WiFi keeps the internet
+                       route. Suggests Zenoh on Jazzy (Cyclone on Humble)
+      --lidar-port IF  The Ethernet port the 3D lidar is plugged into. Default:
+                       the only free one, or the only one with a cable in
+                       (never the port that carries the internet route)
+      --lidar-ip IP    The 3D lidar's address (default 192.168.0.1)
+      --lidar-pc-ip IP This computer's address on the lidar network
+                       (default 192.168.0.101)
       --with-realsense Intel RealSense SDK and ROS wrapper
       --no-realsense   Skip RealSense without being asked
       --with-rs-service  Start the camera at boot: rover-realsense.service,
@@ -65,6 +76,7 @@ Examples:
   ./setup_rover.sh -r max -w 13 -g ps5 -d humble --with-imu -y
   ./setup_rover.sh -r miti -g ps5 --with-service --with-imu --with-rs-service --with-cyclone -y
   ./setup_rover.sh -r max -w 13 -g ps5 --with-service --with-gps --domain-id 29 -y
+  ./setup_rover.sh -r miti -g ps5 --with-service --with-3d-lidar --lidar-port eth1 -y
 EOF_USAGE
 }
 

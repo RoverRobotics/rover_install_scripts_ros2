@@ -61,6 +61,13 @@ install_summary() {
     [ "$install_jetpack" = true ] && \
     echo "JetPack + CUDA:    yes, installed before the camera SDK"
     echo "RPLidar S2:        $(yes_no "$install_s2")"
+    if [ "$install_lidar3d" = true ]; then
+    echo "3D lidar (SICK):   yes, driver sick_scan_xd (built from source)"
+    echo "Lidar network:     rover-lidar-network.service at boot: $lidar3d_port"
+    echo "                   this computer $lidar3d_pc_ip, lidar $lidar3d_ip"
+    [ -n "$lidar3d_clash" ] && \
+    echo "                   WARNING: clashes with $lidar3d_clash"
+    fi
     echo "u-blox GPS:        $(yes_no "$install_gps")"
     echo "Udev rules:        $(yes_no "$install_udev")"
 }
@@ -78,7 +85,7 @@ confirm_install() {
     [ "$ASSUME_YES" = true ] && return 0
     if [ "$USE_WHIPTAIL" = true ]; then
         whiptail --backtitle "$WT_BACK" --title "Step 4 of 4 · Review" --yes-button "Install" --no-button "Cancel" \
-            --yesno "$(install_summary)\n\nNothing has been changed yet." 22 74 || { echo "Cancelled. Nothing was changed."; exit 0; }
+            --yesno "$(install_summary)\n\nNothing has been changed yet." "$(review_height)" 74 || { echo "Cancelled. Nothing was changed."; exit 0; }
     else
         print_install_settings
         read -r -p "Install with these settings? [Y/n]: " yn
@@ -248,6 +255,7 @@ select_components() {
     install_realsense_opt=false
     install_rs_service=false
     install_s2=false
+    install_lidar3d=false
     install_udev=true
     # Fast DDS shared memory has been seen to stop delivering messages on JP6 and JP7
     # Jetsons, which kills the gamepad, so Cyclone is the default where that was measured
@@ -255,11 +263,13 @@ select_components() {
     [ "$IS_TEGRA" = true ] && rmw_choice=cyclone
     # a re-run keeps the middleware set up before, unless another is chosen
     # (Fast DDS is the ROS default and leaves no line in ~/.bashrc, so the choice is also saved)
+    local rmw_earlier=true
     case "$(grep -oE '^export RMW_IMPLEMENTATION=rmw_[a-z]+' ~/.bashrc 2>/dev/null | tail -1)$(cat "$RMW_SAVED" 2>/dev/null)" in
         *rmw_cyclonedds*) rmw_choice=cyclone ;;
         *rmw_zenoh*)      rmw_choice=zenoh ;;
         *rmw_fastrtps*)   rmw_choice=fastdds ;;
         cyclone|fastdds|zenoh) rmw_choice=$(cat "$RMW_SAVED") ;;
+        *) rmw_earlier=false ;;
     esac
     install_gps=false
 
@@ -272,7 +282,8 @@ select_components() {
         items+=("IMU"        "BNO055 IMU (serial flush before each driver start)" OFF
                 "REALSENSE"  "Intel RealSense SDK + ROS wrapper (~45 min on Jetson)" OFF
                 "RS_SERVICE" "Start the camera at boot, with USB reset and watchdog" OFF
-                "LIDAR"      "RPLIDAR S2 driver" OFF)
+                "LIDAR"      "RPLIDAR S2 driver" OFF
+                "LIDAR3D"    "SICK multiScan 3D lidar + its network service at boot" "$(on_off "$ARG_LIDAR3D")")
         [ "$ROS_DISTRO" = jazzy ] && \
             items+=("GPS" "u-blox GPS driver + service; switch on in accessories.yaml" OFF)
         items+=("UDEV"       "Udev rules for sensors and serial rovers" ON)
@@ -291,6 +302,7 @@ select_components() {
                 REALSENSE)  install_realsense_opt=true ;;
                 RS_SERVICE) install_rs_service=true ;;
                 LIDAR)      install_s2=true ;;
+                LIDAR3D)    install_lidar3d=true ;;
                 GPS)        install_gps=true ;;
                 UDEV)       install_udev=true ;;
             esac
@@ -303,6 +315,12 @@ select_components() {
             "FASTDDS"  "Fast DDS, the ROS 2 default" OFF)
         [ "$ROS_DISTRO" = jazzy ] && \
             rmw_items+=("ZENOH" "Zenoh; EXPERIMENTAL, adds a router service" OFF)
+        local rmw_text="Which middleware should ROS 2 use?\nCyclone is preselected on a Jetson: Fast DDS has been seen to stop\ndelivering messages there, which kills the gamepad."
+        if [ "$install_lidar3d" = true ] && [ -z "$ARG_RMW" ]; then
+            rmw_choice=$(lidar3d_rmw)
+            rmw_text="Which middleware should ROS 2 use?\nWith the 3D lidar, $(lidar3d_rmw_name) is preselected: the robot keeps working without\nWiFi, and a laptop on WiFi still sees every topic, the lidar's points too."
+            [ "$ROS_DISTRO" = jazzy ] && rmw_items[${#rmw_items[@]}-2]="Zenoh; recommended with the 3D lidar, adds a router"
+        fi
         local i
         for ((i=0; i<${#rmw_items[@]}; i+=3)); do
             case "${rmw_items[i]}" in
@@ -313,8 +331,7 @@ select_components() {
         done
         local rmw_pick
         rmw_pick=$(whiptail --backtitle "$WT_BACK" --title "Step 3b of 4 · ROS 2 middleware" --radiolist \
-            "Which middleware should ROS 2 use?\nCyclone is preselected on a Jetson: Fast DDS has been seen to stop\ndelivering messages there, which kills the gamepad." \
-            15 78 3 "${rmw_items[@]}" 3>&1 1>&2 2>&3) \
+            "$rmw_text" 15 78 3 "${rmw_items[@]}" 3>&1 1>&2 2>&3) \
             || { echo "Cancelled. Nothing was changed."; exit 0; }
         case "${rmw_pick//\"/}" in
             CYCLONE) rmw_choice=cyclone ;;
@@ -330,6 +347,9 @@ select_components() {
         [ "$install_realsense_opt" = true ] && \
             ask_yes_no "Start the camera at boot, with USB reset and a frame watchdog?" yes install_rs_service
         ask_yes_no "Install the RPLIDAR S2 driver?" no install_s2
+        local lidar3d_default=no; [ "$ARG_LIDAR3D" = true ] && lidar3d_default=yes
+        ask_yes_no "Install the SICK multiScan 3D lidar (driver, built from source, and the\nnetwork on its own Ethernet port)?" "$lidar3d_default" install_lidar3d
+        [ "$install_lidar3d" = true ] && [ -z "$ARG_RMW" ] && rmw_choice=$(lidar3d_rmw)
         [ "$ROS_DISTRO" = jazzy ] && \
             ask_yes_no "Install the u-blox GPS driver and service? It stays off until you set\nactive: true under ublox_gps_node in accessories.yaml." no install_gps
         ask_yes_no "Install the udev rules?" yes install_udev
@@ -356,9 +376,16 @@ select_components() {
     [ -n "$ARG_REALSENSE" ]  && install_realsense_opt="$ARG_REALSENSE"
     [ -n "$ARG_RS_SERVICE" ] && install_rs_service="$ARG_RS_SERVICE"
     [ -n "$ARG_LIDAR" ]      && install_s2="$ARG_LIDAR"
+    [ -n "$ARG_LIDAR3D" ]    && install_lidar3d="$ARG_LIDAR3D"
     [ -n "$ARG_UDEV" ]       && install_udev="$ARG_UDEV"
     [ -n "$ARG_RMW" ]        && rmw_choice="$ARG_RMW"
     [ -n "$ARG_GPS" ]        && install_gps="$ARG_GPS"
+
+    # -y with the 3D lidar: the middleware it works best with, unless one was set up before
+    # (a re-run never switches the middleware of a robot on its own)
+    if [ "$ASSUME_YES" = true ] && [ "$install_lidar3d" = true ] && [ -z "$ARG_RMW" ] && [ "$rmw_earlier" = false ]; then
+        rmw_choice=$(lidar3d_rmw)
+    fi
 
     if [ "$install_gps" = true ] && [ "$ROS_DISTRO" != jazzy ]; then
         print_yellow "GPS support is available on the Jazzy branch only; skipping it on $ROS_DISTRO."
@@ -416,4 +443,19 @@ Leave empty for the ROS default (0)." 13 72 "$existing" 3>&1 1>&2 2>&3) \
         fi
         [ "$USE_WHIPTAIL" = true ] || echo "Please enter a number from 0 to 101, or leave it empty."
     done
+}
+
+on_off() { [ "$1" = true ] && echo ON || echo OFF; }
+
+# The middleware suggested with the 3D lidar: Zenoh on Jazzy (its router is then reachable from
+# WiFi, like on the RVC robots), Cyclone on Humble, where this installer offers no Zenoh. Both keep
+# the robot's own traffic on loopback.
+lidar3d_rmw() { if [ "$ROS_DISTRO" = jazzy ]; then echo zenoh; else echo cyclone; fi; }
+lidar3d_rmw_name() { if [ "$ROS_DISTRO" = jazzy ]; then echo Zenoh; else echo "Cyclone DDS"; fi; }
+
+# The review box grows with the summary (3D lidar lines, JetPack) so no line falls off the end
+review_height() {
+    local h=$(( $(install_summary | wc -l) + 8 ))
+    [ "$h" -lt 22 ] && h=22
+    echo "$h"
 }

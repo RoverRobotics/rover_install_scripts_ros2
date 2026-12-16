@@ -17,6 +17,9 @@ ROVER_REPO=https://github.com/RoverRobotics/roverrobotics_ros2.git
 IMU_REPO=https://github.com/ssharma0704/bno055.git
 IMU_BRANCH=fix-startup-race   # flynneva/bno055 + startup retry; upstream PR flynneva/bno055#85
 RPLIDAR_REPO=https://github.com/Slamtec/rplidar_ros.git
+# SICK multiScan 3D lidar driver, built from source as on the RVC robots (built with -DROS_VERSION=2)
+SICK_REPO=https://github.com/SICKAG/sick_scan_xd.git
+SICK_BRANCH=develop
 
 # Pinned RealSense versions: a moving branch (master, ros2-master) changes under a robot
 # between two installs. Raise both together: realsense-ros 4.X.Y needs librealsense 2.X.
@@ -59,6 +62,8 @@ source "$BASEDIR/lib/imu.sh"
 source "$BASEDIR/lib/gps.sh"
 # shellcheck source=lib/realsense.sh
 source "$BASEDIR/lib/realsense.sh"
+# shellcheck source=lib/lidar3d.sh
+source "$BASEDIR/lib/lidar3d.sh"
 
 # The CAN settings (CAN_IFACE rovercan, adapter VID:PID, bitrates) are at the top of lib/can.sh,
 # shared with jetson/setup_jetson_can.sh.
@@ -81,6 +86,10 @@ ARG_ROBOT=""
 ARG_DISTRO=""
 ARG_IMU=""
 ARG_LIDAR=""
+ARG_LIDAR3D=""
+ARG_LIDAR_PORT=""
+ARG_LIDAR_IP=""
+ARG_LIDAR_PC_IP=""
 ARG_UDEV=""
 ARG_SERVICE=""
 ARG_JP6=""
@@ -105,6 +114,10 @@ while [ $# -gt 0 ]; do
         -d|--distro)   need_value "$@"; ARG_DISTRO="$2"; shift 2 ;;
         --with-imu)    ARG_IMU=true; shift ;;
         --with-lidar)  ARG_LIDAR=true; shift ;;
+        --with-3d-lidar) ARG_LIDAR3D=true; shift ;;
+        --lidar-port)  need_value "$@"; ARG_LIDAR3D=true; ARG_LIDAR_PORT="$2"; shift 2 ;;
+        --lidar-ip)    need_value "$@"; ARG_LIDAR3D=true; ARG_LIDAR_IP="$2"; shift 2 ;;
+        --lidar-pc-ip) need_value "$@"; ARG_LIDAR3D=true; ARG_LIDAR_PC_IP="$2"; shift 2 ;;
         --with-realsense) ARG_REALSENSE=true; shift ;;
         --no-realsense)   ARG_REALSENSE=false; shift ;;
         --with-rs-service) ARG_REALSENSE=true; ARG_RS_SERVICE=true; shift ;;
@@ -134,6 +147,12 @@ if [ -n "$ARG_DOMAIN" ] && ! valid_domain_id "$ARG_DOMAIN"; then
     print_red "--domain-id must be a number from 0 to 101 (got '$ARG_DOMAIN')"
     exit 1
 fi
+for ip_arg in "--lidar-ip:$ARG_LIDAR_IP" "--lidar-pc-ip:$ARG_LIDAR_PC_IP"; do
+    if [ -n "${ip_arg#*:}" ] && ! valid_ipv4 "${ip_arg#*:}"; then
+        print_red "${ip_arg%%:*} must be an IPv4 address like 192.168.0.101 (got '${ip_arg#*:}')"
+        exit 1
+    fi
+done
 
 #########################################################################
 #                    DETECT UBUNTU & SUGGEST ROS2 DISTRO                #
@@ -297,7 +316,7 @@ if [ "$USE_WHIPTAIL" = true ]; then
 You will choose:
   1. the robot
   2. the controller
-  3. what to install: autostart, CAN, IMU, camera, lidar, DDS
+  3. what to install: autostart, CAN, IMU, camera, 2D/3D lidar, DDS
   4. then review everything before anything is installed
 
 Nothing changes until you select Install on the review screen.
@@ -375,7 +394,15 @@ case "$device_type" in
 esac
 
 select_components
+[ "$install_lidar3d" = true ] && select_lidar3d_network
 select_domain_id
+
+# With the 3D lidar the Zenoh router also listens on the robot's networks, as on the RVC robots, so
+# a laptop on WiFi links to it (port 7447). The robot's own nodes still use 127.0.0.1.
+ZENOH_ROUTER_LISTEN="tcp/127.0.0.1:7447"
+if [ "$install_lidar3d" = true ] || [ -f "$LIDAR3D_CONF" ]; then
+    ZENOH_ROUTER_LISTEN="tcp/0.0.0.0:7447"
+fi
 
 install_number=0
 install_total=2
@@ -385,6 +412,7 @@ install_total=2
 [ "$install_udev" = true ]    && install_total=$((install_total+1))
 [ "$install_imu" = true ]     && install_total=$((install_total+1))
 [ "$install_s2" = true ]      && install_total=$((install_total+1))
+[ "$install_lidar3d" = true ] && install_total=$((install_total+2))
 [ "$install_realsense_opt" = true ] && install_total=$((install_total+1))
 [ "$install_rs_service" = true ]    && install_total=$((install_total+1))
 [ "$install_can" = true ]           && install_total=$((install_total+1))
@@ -411,6 +439,7 @@ if [ "$install_realsense_opt" = true ]; then
     est_total=$((est_total + rs_total + 200 + 900))
 fi
 [ "$install_repo" = true ]          && est_total=$((est_total + 300))
+[ "$install_lidar3d" = true ] && [ ! -d "$WORKSPACE_DIR/install/sick_scan_xd" ] && est_total=$((est_total + 900))
 print_bold "Estimated time: about $(( (est_total + 59) / 60 )) minutes. Full output goes to $INSTALL_LOG"
 echo ""
 
@@ -444,8 +473,14 @@ elif [ "$rmw_choice" = zenoh ]; then
     if setup_zenoh; then
         print_green "Zenoh set in ~/.bashrc, /etc/environment and the services"
         print_green "rover-zenohd.service is the router every ROS node on this computer discovers through"
-        print_yellow "The router listens on 127.0.0.1:7447 only, so another computer cannot see"
-        print_yellow "these topics; and a Humble computer cannot exchange messages with Zenoh on Jazzy."
+        if [ "$ZENOH_ROUTER_LISTEN" = "tcp/127.0.0.1:7447" ]; then
+            print_yellow "The router listens on 127.0.0.1:7447 only, so another computer cannot see"
+            print_yellow "these topics; and a Humble computer cannot exchange messages with Zenoh on Jazzy."
+        else
+            print_green "The router also listens on port 7447 of the robot's networks (3D lidar setup):"
+            print_green "a laptop on WiFi links its own router to it and sees the topics"
+            print_yellow "A Humble computer cannot exchange messages with Zenoh on Jazzy."
+        fi
     else
         print_red "Could not install ros-$ROS_DISTRO-rmw-zenoh-cpp; falling back to Cyclone DDS"
         INSTALL_ERRORS="${INSTALL_ERRORS}  - Zenoh did not install\n"
@@ -535,6 +570,20 @@ if [ -d "$ROVER_ROS2_DIR" ]; then
     else
         restore_stock_configs
     fi
+
+    # jazzy starts the multiScan from accessories.yaml; humble has no entry for it
+    if [ "$install_lidar3d" = true ]; then
+        if multiscan_supported; then
+            multiscan_patch
+            print_green "  3D lidar switched on in accessories.yaml (lidar $lidar3d_ip, this computer $lidar3d_pc_ip)"
+        else
+            print_yellow "  This driver branch ($ROS_DISTRO) has no multiscan entry in accessories.yaml:"
+            print_yellow "  the 3D lidar is started on its own (see Next steps)"
+        fi
+    elif [ ${#multiscan_unpatched[@]} -gt 0 ]; then
+        lidar3d_ip=$(lidar3d_saved LIDAR_IP); lidar3d_pc_ip=$(lidar3d_saved LIDAR_PC_IP)
+        multiscan_patch "${multiscan_unpatched[@]}"
+    fi
     # launch files and configs are copied into install/ by colcon: a changed file needs a build to take effect
     if [ "$(driver_tree_sum)" != "$tree_before" ] || [ ! -d "$WORKSPACE_DIR/install/roverrobotics_driver" ]; then
         driver_rebuild=true
@@ -562,6 +611,12 @@ if [ "$install_s2" = true ]; then
     require_source rplidar_ros
 fi
 
+if [ "$install_lidar3d" = true ]; then
+    echo ""
+    print_next_install "Installing the SICK 3D lidar driver (sick_scan_xd, $SICK_BRANCH)"
+    install_sick_scan_xd
+fi
+
 if [ "$install_jetpack" = true ]; then
     echo ""
     print_next_install "Installing NVIDIA JetPack and CUDA"
@@ -585,7 +640,7 @@ if [ "$install_realsense_opt" = true ]; then
 fi
 
 if [ "$install_repo" = true ] || [ "$install_imu" = true ] || [ "$install_s2" = true ] \
-   || [ "$install_realsense_opt" = true ] || [ "$driver_rebuild" = true ]; then
+   || [ "$install_lidar3d" = true ] || [ "$install_realsense_opt" = true ] || [ "$driver_rebuild" = true ]; then
     echo ""
     print_italic "Building Rover workspace packages"
     cd "$WORKSPACE_DIR" || exit 1
@@ -593,9 +648,15 @@ if [ "$install_repo" = true ] || [ "$install_imu" = true ] || [ "$install_s2" = 
     source "/opt/ros/$ROS_DISTRO/setup.bash" > /dev/null
     build_est=300
     [ -d "$WORKSPACE_DIR/src/realsense-ros" ] && build_est=1200
+    build_args=()
+    if [ -d "$WORKSPACE_DIR/src/sick_scan_xd" ]; then
+        # sick_scan_xd builds for ROS 1 unless told; the leading space keeps colcon from reading it as its own option
+        build_args=(--cmake-args " -DROS_VERSION=2")
+        [ -d "$WORKSPACE_DIR/install/sick_scan_xd" ] || build_est=$((build_est + 900))
+    fi
     run_rosdep
     mkdir -p "$JP6_BACKUP_DIR" && touch "$BUILD_NEEDED"
-    run_with_progress "Building the workspace with colcon" "$build_est" colcon build
+    run_with_progress "Building the workspace with colcon" "$build_est" colcon build "${build_args[@]}"
     if [ $? -ne 0 ]; then
         INSTALL_ERRORS="${INSTALL_ERRORS}  - the workspace did not build (colcon build; details in $INSTALL_LOG)\n"
         print_red "Failed to build workspace packages"
@@ -780,6 +841,29 @@ if [ "$install_gps" = true ]; then
     echo ""
 fi
 
+if [ "$install_lidar3d" = true ]; then
+    print_next_install "Setting up the 3D lidar network (rover-lidar-network.service)"
+    lidar3d_start=$(date +%s)
+    create_lidar3d_network_service
+    if [ ! -f /etc/systemd/system/rover-lidar-network.service ]; then
+        print_red "Failed creating /etc/systemd/system/rover-lidar-network.service"
+        INSTALL_ERRORS="${INSTALL_ERRORS}  - the 3D lidar network service was not installed\n"
+    elif [ "$IN_CONTAINER" = true ] || [ ! -d /run/systemd/system ]; then
+        print_italic "  Installed; it sets $lidar3d_pc_ip on $lidar3d_port when the robot boots"
+    else
+        journalctl -u rover-lidar-network.service -o cat --since "@$lidar3d_start" 2>/dev/null | sed 's/^rover-lidar-network: /  /'
+        if systemctl is-active --quiet rover-lidar-network.service; then
+            print_green "  Created and enabled rover-lidar-network.service: it runs at every boot, before the driver"
+            print_green "  Lidar port $lidar3d_port: this computer $lidar3d_pc_ip, lidar $lidar3d_ip (settings: $LIDAR3D_CONF)"
+        else
+            print_red "  rover-lidar-network.service failed (journalctl -u rover-lidar-network)"
+            INSTALL_ERRORS="${INSTALL_ERRORS}  - the 3D lidar network did not come up (journalctl -u rover-lidar-network)\n"
+        fi
+        print_italic "  Internet route unchanged: $(ip -4 route show default 2>/dev/null | head -n 1 | awk '{print "via " $3 " on " $5}')"
+    fi
+    echo ""
+fi
+
 if [ "$install_udev" = true ]; then
     print_next_install "Installing the udev rules"
 
@@ -929,6 +1013,24 @@ echo "  $ROVER_ROS2_DIR/roverrobotics_driver/config/accessories.yaml, then:"
 echo "      cd $WORKSPACE_DIR && colcon build && sudo systemctl restart rover-ublox"
 echo "      ros2 topic hz /fix                      # expect about 8 Hz"
 echo "      systemctl status rover-ublox            # 'skipped' while switched off is normal"
+echo ""
+fi
+if [ "$install_lidar3d" = true ]; then
+echo "  Check the 3D lidar (it takes about 30 s to start after power-on):"
+echo "      systemctl status rover-lidar-network     # address on $lidar3d_port, does the lidar answer"
+echo "      sudo ping -c 3 $lidar3d_ip               # sudo: ping needs it on some Jetson images"
+if multiscan_supported; then
+echo "      ros2 topic hz /sick/points               # expect about 20 Hz once the driver runs"
+echo "  It starts with the driver (multiscan in accessories.yaml); switch it off there with active: false."
+else
+echo "  This driver branch does not start it; run it on its own:"
+echo "      ros2 launch sick_scan_xd sick_multiscan.launch.py hostname:=$lidar3d_ip udp_receiver_ip:=$lidar3d_pc_ip"
+fi
+if [ "$rmw_choice" = zenoh ]; then
+echo "  From a laptop on the same WiFi (Jazzy, same ROS_DOMAIN_ID), link to the robot's router:"
+echo "      export RMW_IMPLEMENTATION=rmw_zenoh_cpp"
+echo "      ZENOH_CONFIG_OVERRIDE='connect/endpoints=[\"tcp/<robot-ip>:7447\"]' ros2 run rmw_zenoh_cpp rmw_zenohd"
+fi
 echo ""
 fi
 if [ "$install_service" = true ]; then
